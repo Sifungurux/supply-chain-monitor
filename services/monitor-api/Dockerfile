@@ -115,7 +115,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)}
 #   curl -sSL https://github.com/<org>/<repo>/releases/download/v<ver>/<..>checksums.txt
 # so bumping a version means replacing the version AND its two digests
 # together.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tools
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS tools
 # TARGETARCH is set automatically by BuildKit (amd64/arm64) -- used below
 # to pick the right release tarball and the checksum that goes with it.
 ARG TARGETARCH
@@ -271,7 +271,7 @@ RUN set -eux; \
 # above and now live in the `tools` stage instead, so the shipped image
 # carries no downloader. busybox still provides sh, tar and wget --
 # that is alpine, and the shell is load-bearing per the paragraph above.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # ca-certificates is the one genuine runtime dependency: trivy, grype
 # and oras all make TLS calls to registries and DB mirrors.
 RUN apk add --no-cache ca-certificates
