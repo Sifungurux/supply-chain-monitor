@@ -479,13 +479,20 @@ postgres:
       publicKeySecret: ""
     persistence:
       size: 5Gi
+    # The limit is set by the LARGEST ROW, not the database size.
+    # pg_dump writes a bytea as hex (2x) and libpq holds a whole COPY
+    # row, roughly twice over, while it passes through. Uploads are
+    # capped at 64MiB (maxDocumentUploadBytes in api/documents.go), so
+    # one row tops out near 280MiB of anonymous memory: measured 278MB
+    # on the rack 2026-12-13. 256Mi OOM-killed every nightly run from
+    # 2026-11-23 to 2026-12-13. Raise this if that cap is ever raised.
     resources:
       requests:
         cpu: 50m
         memory: 64Mi
       limits:
         cpu: 500m
-        memory: 256Mi
+        memory: 512Mi
 
 monitorApi:
   image:
