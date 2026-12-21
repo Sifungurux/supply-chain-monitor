@@ -2070,6 +2070,18 @@ monitorApi:
     # trivyCache.refreshSchedule (03:00) so none of the three contend
     # for disk/CPU on a single-node dev cluster at the same moment.
     refreshSchedule: "0 4 * * *" # daily at 04:00 UTC
+    # Deadline for BOTH grype DB jobs: the nightly refresh CronJob and the
+    # pre-install/pre-upgrade primer hook. It was a hardcoded 600s. On the
+    # rack the download+extract grew to ~10 minutes (cache 5.2G -> 7.6G,
+    # followed live 2026-12-21), so the refresh failed with
+    # DeadlineExceeded every night from 2026-12-19, the DB aged past
+    # grype's 5-day limit, and the primer hook failed every Helm upgrade
+    # and rolled the release back. A fresh DB makes the primer take
+    # seconds; this only bounds the stale case.
+    #
+    # Keep the release's Helm timeout (Flux HelmRelease spec.timeout)
+    # above this, or a slow-but-healthy primer still fails the upgrade.
+    activeDeadlineSeconds: 1800
     resources:
       requests:
         cpu: 100m

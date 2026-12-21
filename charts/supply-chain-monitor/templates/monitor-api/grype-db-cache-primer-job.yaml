@@ -30,7 +30,7 @@ metadata:
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
   backoffLimit: 2
-  activeDeadlineSeconds: 600
+  activeDeadlineSeconds: {{ .Values.monitorApi.grypeCache.activeDeadlineSeconds }}
   template:
     spec:
       restartPolicy: Never
