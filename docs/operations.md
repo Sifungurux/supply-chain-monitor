@@ -3292,6 +3292,46 @@ See architecture.md ("Swapping the in-memory store for Postgres")
 for why Postgres specifically, and how retrying the initial connection
 is handled since Postgres and `monitor-api` start up concurrently.
 
+### Postgres memory: stored SBOM and SARIF documents
+
+Each scan upserts its SBOM and SARIF into `artifact_documents` as one
+`bytea` row, and the largest are 58–64MB raw. Postgres holds several
+copies of the value while it writes it, so one upsert costs about 3.4×
+the document size in that backend. Measured on the rack (2026-12-21) with a 64MB document over an
+idle ~154MiB server:
+
+| Concurrent upserts | Extra memory |
+|---|---|
+| 1 | +218MiB |
+| 2 | +437MiB |
+| 4 | +874MiB |
+| 8 | +1748MiB |
+
+Reads cost less, about +85MiB each, and level off near +380MiB.
+
+At the chart's 768Mi default this OOM-killed `scm-postgres` 19 times
+through 2026-12-11. The last kill (21:31:45 UTC) came six seconds
+after four 33–41MB documents were written within 40 seconds. Nothing in
+the default settings is to blame (`shared_buffers` 128MB, `work_mem`
+4MB), and Postgres's own logs only go back seven days, so look at
+`artifact_documents.created_at` when matching a kill to the writes
+behind it.
+
+Two limits keep it in bounds:
+
+- `monitor-api` runs at most two `SaveDocument` upserts at once
+  (`maxDocWrites` in `internal/artifact/postgres_artifacts.go`), so a
+  burst of finishing scans queues for a few seconds instead of
+  multiplying memory. The worst case is about 154 + 2×218 ≈ 590MiB,
+  whatever the scan concurrency. The cap is per process: with more than
+  one `monitor-api` replica it multiplies.
+- The rack sets `postgres.resources.limits.memory: 1536Mi` (homelab
+  #83), which leaves room for reads and autovacuum on top of two
+  writes.
+
+If documents grow much past 64MB, re-measure: the cost scales with the
+largest document, not the row count.
+
 ### Backing up and restoring Postgres
 
 **Before the first backup can run, create the encryption key:**

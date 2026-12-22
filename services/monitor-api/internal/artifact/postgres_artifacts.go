@@ -733,13 +733,31 @@ func (s *PostgresStore) FindByRef(ref string) (*Artifact, error) {
 	return a, nil
 }
 
+// maxDocWrites caps concurrent SaveDocument upserts; see SaveDocument.
+// ponytail: process-wide semaphore, fine while monitor-api runs one replica; with N replicas the cap is N*2.
+const maxDocWrites = 2
+
+var docWriteSlots = make(chan struct{}, maxDocWrites)
+
+// holdDocWriteSlot blocks until a slot is free and returns its release.
+func holdDocWriteSlot() func() {
+	docWriteSlots <- struct{}{}
+	return func() { <-docWriteSlots }
+}
+
 // SaveDocument upserts a document, overwriting any existing one of the
 // same kind for this artifact -- see artifact_documents' schema comment
 // for why re-scanning replaces rather than accumulates. The artifacts
 // foreign key does the "artifactID must exist" check for free; a
 // missing artifact surfaces as a foreign-key-violation error here
 // rather than a separate existence query first.
+//
+// At most maxDocWrites run at once. Postgres needs ~3.4x the document
+// size per concurrent upsert (a 64MB SBOM measured +218MiB on the rack),
+// and up to 24 scans finishing together OOM-killed the server 19 times
+// at 768Mi. Two keeps the worst case near 590MiB whatever the scan cap.
 func (s *PostgresStore) SaveDocument(artifactID, kind, contentType string, content []byte) error {
+	defer holdDocWriteSlot()()
 	ctx := context.Background()
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO artifact_documents (artifact_id, kind, content_type, content, created_at)
