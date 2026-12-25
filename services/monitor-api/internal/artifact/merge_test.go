@@ -1033,3 +1033,19 @@ func TestStampSourceModes_ReplacesCallerSuppliedModes(t *testing.T) {
 		t.Fatalf("modes = %q", got[0].SourceModes)
 	}
 }
+
+// Review follow-up: a finding nobody attributed must stay unresolvable
+// by the sweep even after a sweep re-reports it.
+func TestSourceModes_UnattributedFindingNeverSweepResolvable(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	bothRan := map[string]bool{"trivy:sbom": true, "grype:sbom": true}
+	stored := []artifact.Finding{{ID: "CVE-X", Source: "", Status: artifact.FindingStatusOpen, FirstSeenAt: now}}
+	once := sbomSweep(stored, []artifact.Finding{{ID: "CVE-X", Source: "trivy"}}, bothRan, now)
+	if m := once["CVE-X"].SourceModes; m != "trivy:sbom, "+artifact.UnknownSourceMode {
+		t.Fatalf("modes after re-report = %q, want the unknown claim kept", m)
+	}
+	twice := sbomSweep([]artifact.Finding{once["CVE-X"]}, nil, bothRan, now.Add(24*time.Hour))
+	if twice["CVE-X"].Status != artifact.FindingStatusOpen {
+		t.Errorf("an unattributed finding was resolved by a sweep: %+v", twice["CVE-X"])
+	}
+}

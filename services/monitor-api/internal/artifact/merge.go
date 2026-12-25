@@ -502,12 +502,22 @@ func ModesOf(f Finding) []string {
 		return SourcesOf(Finding{Source: f.SourceModes})
 	}
 	tools := SourcesOf(f)
+	if len(tools) == 0 {
+		// Nobody named: a claim no round can ever re-check, so it is
+		// never covered (RetainUnrunSources) and survives carry-forward.
+		// Without it, a sweep re-reporting the finding would leave it
+		// sbom-only and the next sweep could resolve it.
+		return []string{UnknownSourceMode}
+	}
 	out := make([]string, 0, len(tools))
 	for _, t := range tools {
 		out = append(out, t+":"+ModeImage)
 	}
 	return out
 }
+
+// UnknownSourceMode is the claim ModesOf gives a finding with no Source.
+const UnknownSourceMode = "unknown:image"
 
 // StampSourceModes sets every finding's SourceModes to its Source tools
 // in this round's mode, replacing whatever it carried: a round can only
