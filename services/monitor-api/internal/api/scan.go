@@ -258,6 +258,13 @@ func (h *handler) scanHoldingSlot(a *artifact.Artifact, scanners []scanner.Scann
 			if _, err := h.store.Update(a.ID, func(art *artifact.Artifact) {
 				art.Status = artifact.StatusFailed
 				art.LastScanErrors = []string{"scan panicked -- see server logs"}
+				now := time.Now().UTC()
+				art.LastScanErrorAt = &now
+				// A full round that panicked merged nothing: whatever the
+				// findings say, this round did not confirm them.
+				if !sbomOnly {
+					art.LastScanIncomplete = true
+				}
 			}); err != nil {
 				slog.Error("could not mark artifact failed after a panic", "artifact_id", a.ID, "err", err)
 			}

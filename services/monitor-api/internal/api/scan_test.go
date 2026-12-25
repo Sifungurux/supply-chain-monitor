@@ -2059,3 +2059,25 @@ func TestScanArtifact_LastScanIncompleteTracksTheLatestFullScan(t *testing.T) {
 	step("4a full scan partial again", "", true)
 	step("4 failed sweep after a partial full scan", "sbom-only", true)
 }
+
+// panicsOnBucket fails, then panics when the scan loop asks which bucket
+// the failure blocks: a panic in the scan goroutine itself, not in a
+// scanner's own goroutine, so the scan's recover() handles it.
+type panicsOnBucket struct{ fakeScanner }
+
+func (p *panicsOnBucket) Bucket() string { panic("bucket exploded") }
+
+func TestScanArtifact_PanicMarksTheFullScanIncomplete(t *testing.T) {
+	trivyLike := &fakeScanner{findings: []artifact.Finding{{ID: "CVE-1", Severity: "high", Source: "trivy"}}}
+	boom := &panicsOnBucket{}
+	h, store := newSBOMReevalRouter(scanner.Registry{artifact.TypeImage: {trivyLike, boom}}, nil)
+	created := mustCreate(t, store, "alpine:3.19", artifact.TypeImage)
+	if _, a := scanAndWait(t, h, store, created.ID); a.LastScanIncomplete {
+		t.Fatalf("precondition: clean scan left LastScanIncomplete set (%q)", a.LastScanErrors)
+	}
+	boom.err = errors.New("scanner failed")
+	_, a := scanAndWait(t, h, store, created.ID)
+	if a.Status != artifact.StatusFailed || !a.LastScanIncomplete || a.LastScanErrorAt == nil {
+		t.Fatalf("after a panicked full scan: status=%s incomplete=%v errorAt=%v, want failed/true/set", a.Status, a.LastScanIncomplete, a.LastScanErrorAt)
+	}
+}

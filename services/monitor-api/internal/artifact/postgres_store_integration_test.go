@@ -2641,9 +2641,15 @@ func TestPostgresStore_SourceModesBackfill(t *testing.T) {
 }
 
 func TestPostgresStore_LastScanIncompleteRoundTripAndBackfill(t *testing.T) {
+	ctx := context.Background()
 	s := newTestPostgresStore(t)
+	admin, err := pgxpool.New(ctx, testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	later := at.Add(time.Hour)
+	before, later := at.Add(-time.Hour), at.Add(time.Hour)
 	mk := func(ref string, fn func(*artifact.Artifact)) string {
 		t.Helper()
 		a, err := s.Create(ref, artifact.TypeImage)
@@ -2655,26 +2661,37 @@ func TestPostgresStore_LastScanIncompleteRoundTripAndBackfill(t *testing.T) {
 		}
 		return a.ID
 	}
-	roundTrip := mk("incomplete-rt:1", func(a *artifact.Artifact) { a.LastScanIncomplete = true })
-	// Pre-column rows: the full round stamped both clocks from one instant.
-	legacyPartial := mk("incomplete-legacy:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &at })
-	// A later sbom-only failure moved the error clock: not inferable.
-	sweptAfter := mk("incomplete-swept:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &later })
-
-	s2 := newTestPostgresStore(t) // restart: migrate runs the backfill
-	for id, want := range map[string]bool{roundTrip: true, legacyPartial: true, sweptAfter: false} {
-		a, err := s2.Get(id)
+	get := func(st *artifact.PostgresStore, id string) artifact.Artifact {
+		t.Helper()
+		a, err := st.Get(id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if a.LastScanIncomplete != want {
-			t.Errorf("%s: LastScanIncomplete = %v, want %v", a.Ref, a.LastScanIncomplete, want)
-		}
+		return *a
 	}
-	if _, err := s2.Update(roundTrip, func(a *artifact.Artifact) { a.LastScanIncomplete = false }); err != nil {
+	rt := mk("incomplete-rt:1", func(a *artifact.Artifact) { a.LastScanIncomplete = true })
+	if !get(s, rt).LastScanIncomplete {
+		t.Fatal("LastScanIncomplete did not round-trip")
+	}
+	partial := mk("incomplete-partial:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &at })
+	swept := mk("incomplete-swept:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &later })
+	recovered := mk("incomplete-recovered:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &before })
+
+	// A database from before the column existed.
+	if _, err := admin.Exec(ctx, `ALTER TABLE artifacts DROP COLUMN last_scan_incomplete`); err != nil {
 		t.Fatal(err)
 	}
-	if a, _ := s2.Get(roundTrip); a.LastScanIncomplete {
-		t.Error("clearing LastScanIncomplete did not persist")
+	s2 := newTestPostgresStore(t)
+	for id, want := range map[string]bool{partial: true, swept: true, recovered: false} {
+		if got := get(s2, id); got.LastScanIncomplete != want {
+			t.Errorf("backfill %s: LastScanIncomplete = %v, want %v", got.Ref, got.LastScanIncomplete, want)
+		}
+	}
+	// A clean full scan clears it, and a later start must not re-flag it.
+	if _, err := s2.Update(swept, func(a *artifact.Artifact) { a.LastScanIncomplete = false }); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(newTestPostgresStore(t), swept); got.LastScanIncomplete {
+		t.Error("a later start re-ran the backfill and re-flagged a cleared row")
 	}
 }
