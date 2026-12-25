@@ -48,6 +48,14 @@ func TestDialPin(t *testing.T) {
 		{ref: "unreachable-registry.invalid/app:1", errHas: "did not resolve"},
 		{ref: "foo.svc.cluster.local/app:1", errHas: "in-cluster"},
 		{ref: "alpine:3.19", want: ""}, // host-less: oras refuses it itself
+		// non-canonical registry tokens are refused, not trusted to match the pin
+		{ref: "GHCR.IO/org/app:1", errHas: "lower-case"},
+		{ref: "ghcr.io:0443/org/app:1", errHas: "canonical port"},
+		{ref: "ghcr.io:99999/org/app:1", errHas: "canonical port"},
+		{ref: "ghcr.io:/org/app:1", errHas: "canonical port"},
+		{ref: "[2606:4700::1111]:5000/app:1", want: "[2606:4700::1111]:5000:[2606:4700::1111]"},
+		{ref: "[::1]:5000/app:1", errHas: "loopback"},
+		{ref: "169.254.169.254/latest/meta-data:1", errHas: "link-local"},
 	}
 	for _, c := range cases {
 		got, err := dialPin(context.Background(), c.ref)

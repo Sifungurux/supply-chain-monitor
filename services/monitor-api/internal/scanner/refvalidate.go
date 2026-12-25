@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -205,9 +206,22 @@ func dialPin(ctx context.Context, orasRef string) (string, error) {
 	if strings.HasSuffix(host, ".svc.cluster.local") {
 		return "", fmt.Errorf("ref host %q is an in-cluster service address -- refused (set %s to permit it)", host, RefHostAllowlistEnv)
 	}
+	// The pin only protects if oras matches it to the host it dials, so
+	// refuse any registry token that isn't spelled canonically rather
+	// than trust oras to normalize it the same way (oras 1.5.0 does for
+	// "GHCR.IO" and ":0443" -- measured -- but that is its behaviour,
+	// not a contract).
 	port := "443"
-	if _, p, err := net.SplitHostPort(strings.ToLower(tok)); err == nil && p != "" {
+	if _, p, err := net.SplitHostPort(tok); err == nil {
+		if n, aerr := strconv.Atoi(p); aerr != nil || n < 1 || n > 65535 || strconv.Itoa(n) != p {
+			return "", fmt.Errorf("ref registry port %q is not a canonical port number", p)
+		}
 		port = p
+	} else if strings.Contains(strings.Trim(tok, "[]"), ":") && net.ParseIP(strings.Trim(tok, "[]")) == nil {
+		return "", fmt.Errorf("ref registry %q is not a valid host[:port]", tok)
+	}
+	if tok != strings.ToLower(tok) {
+		return "", fmt.Errorf("ref registry %q must be lower-case", tok)
 	}
 	dial := host
 	if dial == "docker.io" {
@@ -216,7 +230,13 @@ func dialPin(ctx context.Context, orasRef string) (string, error) {
 
 	rctx, cancel := context.WithTimeout(ctx, refResolveTimeout)
 	defer cancel()
-	addrs, err := lookupIPAddr(rctx, dial)
+	var addrs []net.IPAddr
+	var err error
+	if ip := net.ParseIP(dial); ip != nil {
+		addrs = []net.IPAddr{{IP: ip}} // a literal is its own answer
+	} else {
+		addrs, err = lookupIPAddr(rctx, dial)
+	}
 	if err != nil || len(addrs) == 0 {
 		return "", fmt.Errorf("ref host %q did not resolve -- refused at fetch time (unresolvable hosts are only tolerated at registration)", host)
 	}
