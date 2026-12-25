@@ -155,7 +155,16 @@ spec:
                   try_files \$uri \$uri/ =404;
                 }
 
-                location /dash-api/ {
+                # /dash-api/api/ ONLY, proxied to monitor-api's /api/.
+                # It was /dash-api/ -> /, which forwarded EVERY path:
+                # /dash-api/metrics served fleet posture (malware/CVE
+                # counts) to anyone who could load the dashboard,
+                # through the Gateway included, with no metricsToken
+                # involved. The page only ever calls /api/v1/..., so
+                # everything else now falls to location / and 404s.
+                # nginx normalises ".." and %2e before matching, so a
+                # traversal lands there too.
+                location /dash-api/api/ {
                   # SECOND LOCK, INDEPENDENT OF THE KEY'S SCOPES.
                   # Denying a method here means a mis-scoped or
                   # accidentally-rotated-to-master key still cannot use
@@ -193,14 +202,14 @@ spec:
                   # certificate -- that stops a passive reader but not
                   # an active one, and this hop carries the dashboard's
                   # API key. proxy_ssl_name is what makes the SAN match.
-                  proxy_pass https://${MONITOR_API_ADDR}/;
+                  proxy_pass https://${MONITOR_API_ADDR}/api/;
                   proxy_ssl_trusted_certificate /ca/scm-ca.crt;
                   proxy_ssl_verify on;
                   proxy_ssl_verify_depth 2;
                   proxy_ssl_name ${MONITOR_API_HOST};
                   proxy_ssl_server_name on;
 {{- else }}
-                  proxy_pass http://${MONITOR_API_ADDR}/;
+                  proxy_pass http://${MONITOR_API_ADDR}/api/;
 {{- end }}
                   # ESCAPED_KEY, not API_KEY. This heredoc is unquoted,
                   # so \${API_KEY} expanded to the MASTER key env var --

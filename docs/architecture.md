@@ -1042,7 +1042,7 @@ would reopen anything declined.
   unless `monitorApi.apiKeyScopesStrict` is explicitly `false`.
 - **Dashboard access is API access at the dashboard key's scope.** The
   key is no longer served to the browser -- `env.js` deliberately
-  carries no `apiKey`, and an nginx `location /dash-api/` inside the pod
+  carries no `apiKey`, and an nginx `location /dash-api/api/` (the API prefix only) inside the pod
   attaches `Authorization` server-side
   (`templates/dashboard/deployment.yaml`). But the proxy adds that
   header to *every* request it forwards, and it is reachable by anyone

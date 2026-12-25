@@ -404,6 +404,23 @@ if helm template scm-ci charts/supply-chain-monitor -s templates/gateway/httprou
 	exit 1
 fi
 
+# == the dashboard proxy forwards the API and nothing else ==
+# It forwarded every path, so /dash-api/metrics was fleet posture for
+# anyone who could load the dashboard, Gateway included.
+echo "== dashboard proxy forwards /dash-api/api/ only =="
+for tls in true false; do
+	dash="$(helm template scm-ci charts/supply-chain-monitor --set monitorApi.tls.enabled=$tls \
+		-s templates/dashboard/deployment.yaml)"
+	case "$dash" in
+	*"location /dash-api/api/ {"*) ;;
+	*) echo "ERROR: (tls=$tls) the dashboard proxy is not scoped to location /dash-api/api/." >&2; exit 1 ;;
+	esac
+	if printf '%s\n' "$dash" | grep -qE 'location /dash-api/ \{|proxy_pass https?://\$\{MONITOR_API_ADDR\}/;'; then
+		echo "ERROR: (tls=$tls) the dashboard proxy forwards paths outside /api/ (e.g. /metrics)." >&2
+		exit 1
+	fi
+done
+
 # == the Gateway can reach a TLS-serving monitor-api ==
 #
 # A Gateway talks PLAINTEXT to a backend unless a BackendTLSPolicy says
