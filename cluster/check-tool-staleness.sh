@@ -30,6 +30,7 @@ TOOLS=(
 	"UNPACKER_VERSION Sifungurux/unpacker"
 	"GRYPE_VERSION anchore/grype"
 	"COSIGN_VERSION sigstore/cosign"
+	"UMOCI_VERSION opencontainers/umoci"
 )
 
 auth=()

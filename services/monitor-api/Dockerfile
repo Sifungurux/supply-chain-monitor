@@ -70,8 +70,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)}
 # (which only ships amd64), so this also works on Apple Silicon Macs
 # (arm64 Colima/Podman VMs) without emulation. If this stage fails
 # because umoci's go.mod wants a newer toolchain, bump the golang tag
-# here. (v0.4.7 is old and still builds clean under Go 1.26 -- verified,
-# not assumed, when this was bumped off 1.22.)
+# here.
 # Same cross-compile treatment as the monitor-api stage above, for the
 # same reason -- see its comment. This stage's own note about avoiding
 # emulation is now enforced by the build rather than left to whoever
@@ -81,12 +80,19 @@ FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6
 # do) looked exactly as pinned as this does while guaranteeing nothing:
 # a tag is a mutable ref the upstream repo can move, or anyone with push
 # access can re-point, and the build would follow it silently. This is
-# the commit v0.4.7 resolved to when it was verified.
+# the commit v0.6.0 resolved to (peeled: the tag is annotated, so
+# refs/tags/v0.6.0 itself names a tag object, not this commit).
+#
+# UMOCI_VERSION exists only for cluster/check-tool-staleness.sh, which
+# compares it to umoci's latest release -- v0.4.7 sat here four years
+# because nothing did. Bump BOTH lines together; unpacker shells out to
+# `umoci raw unpack --rootless --image`, so re-check that after a bump.
 #
 # The rev-parse check is what makes the pin real rather than merely
 # stated -- if the fetch ever lands somewhere else, the build fails
 # instead of shipping a different umoci under the same version comment.
-ARG UMOCI_COMMIT=17f38511d61846e2fb8ec01a1532f3ef5525e71d
+ARG UMOCI_VERSION=0.6.0
+ARG UMOCI_COMMIT=1c44d6f2f9e4b50f5d2a99463f540acf9915dd47
 RUN apk add --no-cache git
 WORKDIR /src/umoci
 RUN set -eux; \
