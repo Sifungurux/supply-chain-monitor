@@ -717,7 +717,9 @@ has a working tool.
 ## API
 
 - `Authorization: Bearer <key>` required on every route except
-  `/healthz`, `/swagger`, `/openapi.yaml`, and CORS preflight `OPTIONS`
+  `/healthz`, `/readyz`, `/metrics` (gated by its own optional
+  `metricsToken` instead), `/swagger`, `/openapi.yaml`, and CORS
+  preflight `OPTIONS`
   — checked with `crypto/subtle.ConstantTimeCompare`. `API_KEY` is
   read once at startup and `monitor-api` refuses to start without it.
 - Every write endpoint caps its request body with
@@ -1180,11 +1182,17 @@ would reopen anything declined.
   The summary cards and pipeline strip no longer have this problem —
   they read `GET /api/v1/stats`, which aggregates over the whole store
   in the backend.
-- `/healthz` reports the process, not its dependencies: it returns
-  `{"status":"ok"}` without touching Postgres, and backs both the
-  readiness and the liveness probe. Startup is covered (main.go blocks
-  on `connectStoreWithRetry` before listening), but a database that
-  goes away *after* startup leaves the pod Ready and serving 500s.
+- Health is split across two probes, on purpose. **Readiness** is
+  `/readyz`, which pings the store with a 2-second budget
+  (`readyProbeTimeout` in `internal/api/health.go`): a database that goes
+  away after startup takes the pod out of the Service until the ping
+  passes again, instead of leaving it Ready and serving 500s.
+  **Liveness** stays on `/healthz`, which checks only the process and
+  never Postgres. A liveness failure *kills* the container, so pointing
+  it at the database would turn a recoverable Postgres outage into
+  every monitor-api pod restarting in a loop for the duration. Startup
+  is covered separately: main.go blocks on `connectStoreWithRetry`
+  before listening. Neither probe needs an API key.
 - SARIF and pluggable scanners can't declare a single finding bucket,
   so a failure in either still conservatively blocks fix-detection for
   all five buckets that scan round.
