@@ -134,7 +134,7 @@ func (r *OrasDigestResolver) Resolve(ctx context.Context, ref string, plainHTTP 
 		return "", err
 	}
 
-	pin, err := dialPin(ctx, qualifyDockerHubRef(ref)) // what args() hands oras
+	pin, err := dialPin(ctx, qualifyDockerHubRef(ref), plainHTTP) // what args() hands oras
 	if err != nil {
 		return "", err
 	}

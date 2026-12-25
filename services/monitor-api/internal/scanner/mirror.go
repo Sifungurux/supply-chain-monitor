@@ -293,7 +293,7 @@ func (m *OrasMirror) Mirror(ctx context.Context, ref, srcDigest string) (string,
 	}
 
 	src := qualifyDockerHubRef(ref)
-	pin, err := dialPin(ctx, src)
+	pin, err := dialPin(ctx, src, false) // the source is always dialled over TLS (no --from-plain-http)
 	if err != nil {
 		return "", err
 	}

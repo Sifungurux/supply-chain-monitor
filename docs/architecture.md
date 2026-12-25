@@ -583,10 +583,16 @@ and never asks DNS itself, which closes the resolve-then-dial rebinding
 window on the in-process path, where `file`/`sarif` scans run with no
 Job egress policy around them. Verified on oras 1.5.0: a correct pin
 pulls, a pin to a dead address fails, so it really doesn't re-resolve.
-Residual: a hostile *registry* can still send `oras` to a host of its
-choosing through a blob redirect or a token realm, which `oras` resolves
-itself. The monitor-api egress policy's metadata `except` is the floor
-there.
+The key carries the port `oras` actually dials (80 under
+`--plain-http`). A key on the wrong port never matches, and the
+plain-HTTP first hop then goes wherever DNS says (measured).
+Residuals:
+- a hostile *registry* can still send `oras` to a host of its choosing
+  through a blob redirect or a token realm, which `oras` resolves itself;
+- cosign (`SigstoreScanner`, which runs in the API pod) and, with scan
+  isolation off, the in-process trivy/grype/pluggable scanners dial the
+  ref's host behind `ValidateRef` alone, with no pin.
+The monitor-api egress policy's metadata `except` is the floor for both.
 
 **Digest resolution.** `createArtifact`/`bulkCreateArtifacts` resolve
 `Ref`'s OCI content digest at registration time (`oras manifest fetch

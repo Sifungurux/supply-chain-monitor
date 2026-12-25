@@ -58,7 +58,7 @@ func TestDialPin(t *testing.T) {
 		{ref: "169.254.169.254/latest/meta-data:1", errHas: "link-local"},
 	}
 	for _, c := range cases {
-		got, err := dialPin(context.Background(), c.ref)
+		got, err := dialPin(context.Background(), c.ref, false)
 		if c.errHas != "" {
 			if err == nil || !strings.Contains(err.Error(), c.errHas) {
 				t.Errorf("dialPin(%q) = %q, %v; want error containing %q", c.ref, got, err, c.errHas)
@@ -74,7 +74,7 @@ func TestDialPin(t *testing.T) {
 func TestDialPin_AllowlistedHostIsNotPinned(t *testing.T) {
 	t.Setenv(RefHostAllowlistEnv, "scm-registry:5000")
 	fakeDNS(t, nil) // any lookup would fail: proves none happens
-	got, err := dialPin(context.Background(), "scm-registry:5000/sboms/app:1")
+	got, err := dialPin(context.Background(), "scm-registry:5000/sboms/app:1", true)
 	if err != nil || got != "" {
 		t.Fatalf("allowlisted = %q, %v; want no pin and no lookup", got, err)
 	}
@@ -99,5 +99,19 @@ func TestFetch_UnresolvableHostFailsClosed(t *testing.T) {
 	cleanup()
 	if err == nil || !strings.Contains(err.Error(), "did not resolve") {
 		t.Fatalf("Fetch of an unresolvable host = %v, want it refused before oras ran", err)
+	}
+}
+
+// Under --plain-http oras dials port 80; a key on 443 would never match
+// and oras would resolve the host itself.
+func TestDialPin_PlainHTTPKeysPort80(t *testing.T) {
+	fakeDNS(t, map[string][]string{"reg.example": {"203.0.113.9"}})
+	for _, c := range []struct{ ref, want string }{
+		{"reg.example/app:1", "reg.example:80:203.0.113.9"},
+		{"reg.example:5000/app:1", "reg.example:5000:203.0.113.9"},
+	} {
+		if got, err := dialPin(context.Background(), c.ref, true); err != nil || got != c.want {
+			t.Errorf("dialPin(%q, plainHTTP) = %q, %v; want %q", c.ref, got, err, c.want)
+		}
 	}
 }

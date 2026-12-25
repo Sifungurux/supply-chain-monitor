@@ -177,7 +177,8 @@ var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) 
 
 // dialPin vets the host oras is about to dial for orasRef -- the EXACT
 // string handed to oras, whose first segment oras treats as the
-// registry -- and returns an oras `--resolve` value
+// registry, with plainHTTP saying whether that oras call carries
+// --plain-http -- and returns an oras `--resolve` value
 // ("host:port:address") pinning the connection to an address it just
 // checked (S-3). "" means nothing to pin: a host-less ref oras refuses
 // by itself, or a REF_HOST_ALLOWLIST host (this deployment's own
@@ -194,7 +195,7 @@ var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) 
 // hostile DNS. The monitor-api egress NetworkPolicy's metadata `except`
 // is the floor there; closing them means an in-process registry client
 // with a redirect/realm policy.
-func dialPin(ctx context.Context, orasRef string) (string, error) {
+func dialPin(ctx context.Context, orasRef string, plainHTTP bool) (string, error) {
 	tok, _, ok := strings.Cut(orasRef, "/")
 	if !ok {
 		return "", nil
@@ -211,7 +212,12 @@ func dialPin(ctx context.Context, orasRef string) (string, error) {
 	// than trust oras to normalize it the same way (oras 1.5.0 does for
 	// "GHCR.IO" and ":0443" -- measured -- but that is its behaviour,
 	// not a contract).
+	// The key must name the port oras will actually dial, or the
+	// override silently never matches: 80 under --plain-http.
 	port := "443"
+	if plainHTTP {
+		port = "80"
+	}
 	if _, p, err := net.SplitHostPort(tok); err == nil {
 		if n, aerr := strconv.Atoi(p); aerr != nil || n < 1 || n > 65535 || strconv.Itoa(n) != p {
 			return "", fmt.Errorf("ref registry port %q is not a canonical port number", p)

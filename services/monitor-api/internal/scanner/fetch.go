@@ -116,7 +116,7 @@ func (f *RegistryFetcher) Fetch(ctx context.Context, ref string) (string, func()
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 
-	pin, err := dialPin(ctx, ref)
+	pin, err := dialPin(ctx, ref, f.PlainHTTP && InsecureTransportAllowed(ref)) // same test pullArgs uses
 	if err != nil {
 		cleanup()
 		return "", noop, err
