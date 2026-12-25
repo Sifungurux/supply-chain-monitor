@@ -372,36 +372,43 @@ func TestAuthThrottle_CorrectKeyUnaffected(t *testing.T) {
 // One noisy source must not lock out everyone else, which is the whole
 // reason this is keyed per address rather than globally.
 func TestAuthThrottle_IsPerAddress(t *testing.T) {
-	h := authRouter()
+	h := trustedRouter(t, "")
 
 	for i := 0; i < 30; i++ {
-		req(h, "wrong-key", "203.0.113.11")
+		wrongKeyFrom(h, "203.0.113.11:40000", "")
 	}
-	if rec := req(h, "wrong-key", "203.0.113.11"); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("precondition: first address should be throttled, got %d", rec.Code)
+	if code := wrongKeyFrom(h, "203.0.113.11:40000", ""); code != http.StatusTooManyRequests {
+		t.Fatalf("precondition: first address should be throttled, got %d", code)
 	}
 
-	if rec := req(h, "wrong-key", "198.51.100.7"); rec.Code != http.StatusUnauthorized {
-		t.Errorf("a different address got %d, want 401 -- one attacker must not lock out other callers", rec.Code)
+	if code := wrongKeyFrom(h, "198.51.100.7:40000", ""); code != http.StatusUnauthorized {
+		t.Errorf("a different address got %d, want 401 -- one attacker must not lock out other callers", code)
 	}
 }
 
-// X-Forwarded-For carries a proxy chain; the ORIGINAL client is first.
-// Keying on the whole header, or on the last hop, would put everyone
-// behind one proxy in the same bucket.
-func TestAuthThrottle_UsesFirstForwardedForValue(t *testing.T) {
-	h := authRouter()
+// X-Forwarded-For carries a proxy chain that each proxy APPENDS to. The
+// client is the rightmost hop that is not a trusted proxy: keying on the
+// whole header or the last hop would put everyone behind one proxy in
+// one bucket, and keying on the FIRST hop lets the client choose.
+func TestAuthThrottle_UsesRightmostUntrustedHop(t *testing.T) {
+	h := trustedRouter(t, "10.0.0.0/8")
+	const proxy = "10.0.0.2:443"
 
 	for i := 0; i < 30; i++ {
-		req(h, "wrong-key", "203.0.113.12, 10.0.0.1, 10.0.0.2")
+		wrongKeyFrom(h, proxy, "203.0.113.12, 10.0.0.1")
 	}
-	if rec := req(h, "wrong-key", "203.0.113.12, 10.0.0.1, 10.0.0.2"); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("precondition: throttling should apply, got %d", rec.Code)
+	if code := wrongKeyFrom(h, proxy, "203.0.113.12, 10.0.0.1"); code != http.StatusTooManyRequests {
+		t.Fatalf("precondition: throttling should apply, got %d", code)
 	}
 
-	// Same proxy chain, different original client: must be its own bucket.
-	if rec := req(h, "wrong-key", "203.0.113.13, 10.0.0.1, 10.0.0.2"); rec.Code != http.StatusUnauthorized {
-		t.Errorf("a different original client behind the same proxies got %d, want 401", rec.Code)
+	// Same proxy chain, different original client: its own bucket.
+	if code := wrongKeyFrom(h, proxy, "203.0.113.13, 10.0.0.1"); code != http.StatusUnauthorized {
+		t.Errorf("a different original client behind the same proxies got %d, want 401", code)
+	}
+	// The throttled client prepending a forged hop must NOT escape: the
+	// proxy appended its real address on the right.
+	if code := wrongKeyFrom(h, proxy, "198.51.100.1, 203.0.113.12, 10.0.0.1"); code != http.StatusTooManyRequests {
+		t.Errorf("a throttled client escaped by prepending a forged X-Forwarded-For hop: got %d, want 429", code)
 	}
 }
 
@@ -494,19 +501,20 @@ func TestAuthThrottle_TrustedProxyStillIsolatesClients(t *testing.T) {
 	}
 }
 
-// Unset preserves the old behaviour exactly, so enabling this is opt-in.
-func TestAuthThrottle_UnconfiguredTrustsAnyXFF(t *testing.T) {
+// S-6: with no trusted proxy configured, the header picks nothing.
+// Before S-6 an unconfigured deployment believed any peer's header, so
+// rotating it bought a fresh bucket per request.
+func TestAuthThrottle_UnconfiguredKeysOnPeer(t *testing.T) {
 	h := trustedRouter(t, "")
 
+	var got429 bool
 	for i := 0; i < 25; i++ {
-		wrongKeyFrom(h, "198.51.100.66:40000", "203.0.113.9")
+		if wrongKeyFrom(h, "198.51.100.66:40000", fmt.Sprintf("203.0.113.%d", i+1)) == http.StatusTooManyRequests {
+			got429 = true
+			break
+		}
 	}
-	if code := wrongKeyFrom(h, "198.51.100.66:40000", "203.0.113.9"); code != http.StatusTooManyRequests {
-		t.Fatalf("precondition: that XFF value should be throttled, got %d", code)
-	}
-	// Same untrusted socket, different header -> a fresh bucket, because
-	// nothing is configured. This is the documented trade-off.
-	if code := wrongKeyFrom(h, "198.51.100.66:40000", "192.0.2.77"); code != http.StatusUnauthorized {
-		t.Errorf("got %d, want 401 -- with no trusted CIDRs the header is believed from any peer, unchanged from before", code)
+	if !got429 {
+		t.Error("25 failures from one socket peer, rotating X-Forwarded-For, were never throttled on an unconfigured deployment")
 	}
 }

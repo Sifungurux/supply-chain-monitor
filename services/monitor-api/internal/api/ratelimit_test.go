@@ -201,12 +201,14 @@ func TestClientAddress(t *testing.T) {
 			why:   "same socket peer as above, so the same bucket despite a different forged header",
 		},
 		{
-			name:  "empty setting preserves today's behaviour",
+			// S-6: with no proxy trusted, nothing may pick the bucket but
+			// the socket. Before S-6 this returned the header.
+			name:  "empty setting keys on the peer",
 			cidrs: "",
 			peer:  "198.51.100.66:40000",
 			xff:   "203.0.113.9",
-			want:  "203.0.113.9",
-			why:   "unconfigured deployments behave exactly as they did before this setting existed",
+			want:  "198.51.100.66",
+			why:   "an unconfigured deployment trusts no proxy, so a forged header must not choose the bucket",
 		},
 		{
 			name:  "trusted peer, no XFF, falls back to socket",
@@ -215,12 +217,38 @@ func TestClientAddress(t *testing.T) {
 			want:  "10.42.0.7",
 		},
 		{
-			name:  "trusted peer, XFF chain uses the FIRST value",
+			name:  "trusted peer, XFF chain: rightmost untrusted hop",
 			cidrs: proxyCIDR,
 			peer:  "10.42.0.7:54321",
 			xff:   "203.0.113.9, 10.42.0.7, 10.42.0.8",
 			want:  "203.0.113.9",
-			why:   "the original client is first; later entries are proxies that appended themselves",
+			why:   "trusted proxies appended themselves on the right; the first untrusted hop from the right is the client",
+		},
+		{
+			// THE S-6 ATTACK. An appending proxy (Envoy) passes the
+			// client's own header through and adds the real address on
+			// the right. Taking the first value keyed on the forgery.
+			name:  "trusted appending proxy, client-forged first value ignored",
+			cidrs: proxyCIDR,
+			peer:  "10.42.0.7:54321",
+			xff:   "192.0.2.77, 203.0.113.9",
+			want:  "203.0.113.9",
+			why:   "the left end is whatever the client sent; only what the proxy appended is evidence",
+		},
+		{
+			name:  "trusted peer, garbage hop before any untrusted address falls back to socket",
+			cidrs: proxyCIDR,
+			peer:  "10.42.0.7:54321",
+			xff:   "not-an-ip, 10.42.0.8",
+			want:  "10.42.0.7",
+			why:   "a proxy writes addresses; anything else was client-supplied, so share a bucket",
+		},
+		{
+			name:  "trusted peer, every hop trusted: in-cluster caller",
+			cidrs: proxyCIDR,
+			peer:  "10.42.0.7:54321",
+			xff:   "10.42.0.9",
+			want:  "10.42.0.9",
 		},
 		{
 			name:  "trusted peer, blank XFF falls back to socket",

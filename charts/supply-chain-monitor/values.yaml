@@ -1050,9 +1050,13 @@ monitorApi:
     enabled: true
     duration: 2160h   # 90d
     renewBefore: 360h # 15d
-  # Optional bearer token for GET /metrics (report S4). Empty leaves the
-  # endpoint open -- which is what an in-cluster Prometheus scrape
-  # normally wants, and what every existing deployment has.
+  # Bearer token for GET /metrics (report S4). Empty leaves the endpoint
+  # open, which is what an in-cluster Prometheus scrape normally wants
+  # while the API Service is ClusterIP. REQUIRED once the API is
+  # published (monitorApi.service.type other than ClusterIP): the chart
+  # refuses to render without it (S-6), since /metrics then tells anyone
+  # who can reach a node how much of the fleet carries malware. The
+  # Gateway never routes /metrics.
   #
   # Its own token rather than an API key: the scrape is a different
   # principal with a different lifecycle, and sharing one would make
@@ -1075,15 +1079,19 @@ monitorApi:
   # those ranges here -- one place to widen or narrow the cluster's
   # trusted address space.
   #
+  # The header is read from the RIGHT (S-6): each trusted proxy appends
+  # the address it saw, so the client is the rightmost hop that is not
+  # itself trusted, and whatever the client put at the left end is
+  # ignored. (Before S-6 the FIRST value was used, which an appending
+  # proxy such as Envoy passes straight through from the client.)
+  #
   # Be clear-eyed about what that default trusts: nodeCIDRs is RFC1918,
   # which covers every in-cluster pod, not just the ingress controller.
-  # It stops forgery from OUTSIDE the cluster; it does not stop a
-  # compromised pod inside it from forging the header. Narrow this to the
-  # ingress controller's actual pod CIDR (e.g. ["10.42.0.0/16"], or the
-  # single /32 of the Traefik pod) to close that.
-  #
-  # Setting ["0.0.0.0/0", "::/0"] restores the pre-existing behaviour of
-  # believing every peer, if you need it.
+  # It stops forgery from OUTSIDE the cluster, through a proxy or not; it
+  # does not stop a compromised pod inside it from forging the header.
+  # Narrow this to the gateway's actual pod CIDR (e.g. ["10.42.0.0/16"],
+  # or the single /32 of the gateway pod) to close that. The chart cannot
+  # know that range, which is why the default is the node CIDRs.
   # Cross-origin callers allowed to use this API from a browser
   # (CORS_ALLOWED_ORIGINS). Empty = same-origin only: no
   # Access-Control-Allow-Origin header is sent at all, which is what

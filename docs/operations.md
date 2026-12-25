@@ -580,14 +580,19 @@ spoofing TCP.
 
 | socket peer | `X-Forwarded-For` | bucketed on |
 |---|---|---|
-| trusted CIDR | present | the header's first value |
-| trusted CIDR | absent | socket address |
-| **not** trusted | present (forged) | **socket address** — header ignored |
-| any (setting empty) | present | the header's first value |
+| trusted CIDR | present | the **rightmost hop that is not itself trusted** |
+| trusted CIDR | absent, or a non-address hop reached first | socket address |
+| **not** trusted | present (forged) | **socket address**, header ignored |
+| any (setting empty) | anything | **socket address**, header ignored |
 
-Empty preserves the original behaviour exactly, so enabling this is
-opt-in; an unconfigured deployment is unchanged, and `monitor-api`
-**warns at startup** when it is unset.
+**Read from the right (S-6, 2026-12-25).** Each proxy *appends* the
+address it saw, so the right end of the header is what this
+deployment's proxies wrote and the left end is whatever the client sent.
+Before S-6 the throttle took the first value. Envoy (the rack's gateway)
+passes a client's own `X-Forwarded-For` through and appends to it, so a
+client could pick its own bucket per request even through a trusted
+proxy. An **empty setting now trusts no proxy** (it used to trust every
+peer). The chart never leaves it empty: it inherits the node CIDRs.
 
 **Be clear-eyed about the default.** It inherits
 `networkPolicy.nodeCIDRs` (RFC1918), which covers every in-cluster pod
@@ -1219,6 +1224,12 @@ It needs no API key: it reports *process* state only, never fleet data
 (that's `/api/v1/stats`, which does need the key), and it never queries
 the database — a scrape endpoint that did would fail exactly when the
 database is down.
+
+`monitorApi.metricsToken` puts it behind its own bearer token, which the
+ServiceMonitor then presents. It is optional while the API Service is
+ClusterIP, and **required once the API is published**: with
+`monitorApi.service.type` other than ClusterIP the chart refuses to
+render without it (S-6). The Gateway never routes `/metrics`.
 
 Set `monitorApi.serviceMonitor.enabled=true` to have a Prometheus
 Operator scrape it. Off by default because `ServiceMonitor` is a CRD:

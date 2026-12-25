@@ -381,10 +381,28 @@ case "$svc_default" in
 *nodePort*) echo "ERROR: the default monitor-api Service renders a nodePort." >&2; exit 1 ;;
 esac
 helm template scm-ci charts/supply-chain-monitor --set monitorApi.service.type=NodePort \
+	--set monitorApi.metricsToken=ci-metrics-token-0123456789abcdef \
 	-s templates/monitor-api/service.yaml | grep -q "nodePort: 30300" || {
 	echo "ERROR: monitorApi.service.type=NodePort does not render nodePort 30300." >&2
 	exit 1
 }
+
+# == /metrics is never published without its token (S-6) ==
+echo "== a published API requires monitorApi.metricsToken; the Gateway never routes /metrics =="
+if helm template scm-ci charts/supply-chain-monitor --set monitorApi.service.type=NodePort >/dev/null 2>&1; then
+	echo "ERROR: monitorApi.service.type=NodePort rendered with an empty metricsToken." >&2
+	echo "       /metrics (fleet malware/CVE posture) would be open on every node." >&2
+	exit 1
+fi
+helm template scm-ci charts/supply-chain-monitor --set monitorApi.service.type=NodePort \
+	--set monitorApi.metricsToken=ci-metrics-token-0123456789abcdef >/dev/null || {
+	echo "ERROR: NodePort with a metricsToken set should render." >&2
+	exit 1
+}
+if helm template scm-ci charts/supply-chain-monitor -s templates/gateway/httproute-api.yaml | grep -q "/metrics"; then
+	echo "ERROR: the Gateway's API route exposes /metrics." >&2
+	exit 1
+fi
 
 # == the Gateway can reach a TLS-serving monitor-api ==
 #
