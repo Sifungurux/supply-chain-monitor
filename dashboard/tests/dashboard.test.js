@@ -3075,3 +3075,159 @@ test('the detail page shows the last scan duration and an average over however m
 
   dom.window.close();
 });
+
+// ---------------------------------------------------------------------
+// XSS canaries (L-new-1 / SEC-6). Every string this page renders through
+// innerHTML can originate in a SCANNED artifact (CVE titles, package
+// names, refs, SBOM purls, stage notes), so esc() on every interpolation
+// is a security invariant, not a style. This drives each data-driven
+// render path with every string field replaced by a canary that breaks
+// out of both text and attribute context, then asserts nothing
+// materialised. jsdom never loads images, so `onerror` would not fire
+// even on a miss -- the decisive check is structural: no <img> and no
+// on* attribute anywhere (the page itself has neither).
+// ---------------------------------------------------------------------
+const XSS = '"\'><img src=x onerror=window.__xss=1>';
+
+// Keeps the fields the page branches or parses on (status/type enums,
+// timestamps, numbers) so the render paths are actually taken; poisons
+// every other string.
+const XSS_KEEP = new Set(['type', 'status', 'created_at', 'updated_at', 'last_scan_at',
+  'last_scan_error_at', 'first_seen_at', 'accepted_until', 'resolved_at', 'timestamp']);
+function poison(v, key) {
+  if (typeof v === 'string') return XSS_KEEP.has(key) ? v : XSS + v;
+  if (Array.isArray(v)) return v.map((x) => poison(x, key));
+  if (v && typeof v === 'object') {
+    const out = {};
+    for (const [k, x] of Object.entries(v)) out[k] = poison(x, k);
+    return out;
+  }
+  return v;
+}
+
+function assertNoInjection(dom, where) {
+  const doc = dom.window.document;
+  assert.equal(doc.querySelectorAll('img').length, 0, `${where}: an <img> materialised from data`);
+  const onAttr = [...doc.querySelectorAll('*')].find((el) =>
+    [...el.attributes].some((a) => a.name.startsWith('on')));
+  assert.equal(onAttr, undefined, `${where}: an on* attribute materialised: ${onAttr && onAttr.outerHTML.slice(0, 200)}`);
+  assert.equal(dom.window.__xss, undefined, `${where}: canary script ran`);
+}
+
+const XSS_ARTIFACT = poison({
+  id: 'x1', // plain, so the detail route resolves; finding ids below are poisoned
+  ref: 'ghcr.io/acme/app:1', source_ref: 'docker.io/acme/app:1', type: 'image', status: 'scanned',
+  digest: 'sha256:abc', current_stage: 'scan', maintainer_team: 'team', maintainer_email: 'a@b.c',
+  provenance: 'verified', provenance_trust_root: 'root', last_scan_failure_reason: 'scan_crashed',
+  last_scan_errors: ['scanner exploded'], has_sbom: true, has_sarif: true, unsafe: false,
+  stage_history: [{ stage: 'scan', timestamp: '2026-07-19T10:05:00Z', note: 'CI job' }],
+  cve_findings: [{ id: 'CVE-2024-1', severity: 'high', title: 'openssl', source: 'trivy', status: 'open',
+    justification: 'not_affected', acceptance_reason: 'reason', accepted_by: 'ops',
+    accepted_until: '2027-01-01T00:00:00Z', first_seen_at: '2026-07-19T10:05:00Z' }],
+  malware_findings: [{ id: 'eicar', severity: 'critical', title: 'Eicar', source: 'clamav' }],
+  misconfiguration_findings: [{ id: 'KSV001', severity: 'medium', title: 'root user', source: 'trivy' }],
+  secret_findings: [{ id: 'aws-key', severity: 'high', title: 'AWS key', source: 'trivy' }],
+  other_findings: [{ id: 'unsigned', severity: 'high', title: 'no signature', source: 'cosign' }],
+  created_at: '2026-07-19T09:00:00Z', updated_at: '2026-07-19T10:05:00Z', last_scan_at: '2026-07-19T10:05:00Z'
+});
+XSS_ARTIFACT.id = 'x1';
+XSS_ARTIFACT.type = 'image';
+
+function xssFetch(url) {
+  if (url.endsWith('/api/v1/pipeline/stages')) return jsonResponse(poison({ stages: ['build', 'scan'] }));
+  if (url.endsWith('/api/v1/stats')) {
+    return jsonResponse({ total: 1, by_status: { scanned: 1 }, by_type: { image: 1 },
+      with_findings: { cve: 1 }, by_stage: { [XSS + 'scan']: 1 } });
+  }
+  if (/\/artifacts\/x1\/policy/.test(url)) {
+    return jsonResponse(poison({ pass: false, configured: true,
+      violations: [{ rule: 'maxSeverity', detail: 'too severe', finding_id: 'CVE-2024-1' }] }));
+  }
+  if (/\/artifacts\/x1\/components\/diff/.test(url)) {
+    return jsonResponse(poison({ from: 'sha256:old', to: 'sha256:new',
+      added: [{ name: 'libfoo', version: '1', purl: 'pkg:apk/libfoo@1' }],
+      removed: [{ name: 'libbar', version: '2', purl: 'pkg:apk/libbar@2' }],
+      version_changed: [{ name: 'libbaz', from: '1', to: '2', purl: 'pkg:apk/libbaz' }] }));
+  }
+  if (url.indexOf('/api/v1/components?q=') !== -1) {
+    if (url.indexOf('nomatch') !== -1) return jsonResponse({ total: 0, packages: [] });
+    return jsonResponse({ total: 5, packages: poison([{ purl: 'pkg:apk/openssl@3', name: 'openssl',
+      version: '3', licenses: 'MIT' }]).map((p) => ({ ...p, artifacts: 1 })) });
+  }
+  if (url.indexOf('/api/v1/components?purl=') !== -1) return jsonResponse([XSS_ARTIFACT]);
+  if (url.indexOf('/api/v1/findings?q=') !== -1) {
+    return jsonResponse({ total: 3, findings: poison([{ id: 'CVE-2024-1', severity: 'high', title: 'openssl' }])
+      .map((f) => ({ ...f, artifacts: 2 })) });
+  }
+  if (/\/api\/v1\/findings\/.+\/artifacts/.test(url)) return jsonResponse([XSS_ARTIFACT]);
+  if (isArtifactsList(url)) return artifactsPage([XSS_ARTIFACT]);
+  return errorResponse(404, {});
+}
+
+test('XSS canaries: list, stage strip, filter empty-state and detail page render scanned strings as text', async () => {
+  const dom = buildDom({ url: 'http://localhost:30301/', fetchImpl: xssFetch });
+  await tick(20);
+  const doc = dom.window.document;
+
+  assert.equal(doc.querySelectorAll('#artifact-rows tr[data-id]').length, 1, 'the poisoned row rendered');
+  assert.ok(doc.getElementById('artifact-rows').textContent.includes('onerror=window.__xss'),
+    'the canary is shown as text, not dropped');
+  assert.ok(doc.getElementById('stages').textContent.includes('onerror'), 'stage names rendered as text');
+  assertNoInjection(dom, 'list + stage strip');
+
+  const search = doc.getElementById('search-input');
+  search.value = XSS + 'nothing-matches-this';
+  search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  await tick(20);
+  assertNoInjection(dom, 'filter empty-state');
+  search.value = '';
+  search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  await tick(20);
+
+  dom.window.location.hash = '#/artifacts/x1';
+  await tick(60);
+  assert.equal(doc.getElementById('detail-view').hidden, false, 'detail page opened');
+  const body = doc.getElementById('detail-body').textContent;
+  assert.ok(body.includes('onerror=window.__xss'), 'detail page shows the canary as text');
+  assertNoInjection(dom, 'detail page + policy badge + component diff');
+
+  dom.window.close();
+});
+
+test('XSS canaries: component and finding pickers, and all four search notes, render scanned strings as text', async () => {
+  const dom = buildDom({ url: 'http://localhost:30301/', fetchImpl: xssFetch });
+  await tick(20);
+  const doc = dom.window.document;
+  const componentBox = doc.getElementById('component-input');
+  const findingBox = doc.getElementById('finding-input');
+
+  componentBox.value = XSS + 'nomatch';
+  componentBox.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await tick(20);
+  assert.ok(doc.getElementById('component-picker').textContent.includes('onerror'), 'empty-picker message shows the term');
+  assertNoInjection(dom, 'component picker, no matches');
+
+  componentBox.value = XSS + 'openssl';
+  componentBox.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await tick(20);
+  assert.equal(doc.querySelectorAll('.pkg-row').length, 1, 'poisoned package row rendered');
+  assertNoInjection(dom, 'component picker + query note');
+
+  doc.querySelector('[data-action="pick-component"]').click();
+  await tick(20);
+  assert.ok(doc.getElementById('search-note').textContent.includes('onerror'), 'purl note shows the canary');
+  assertNoInjection(dom, 'component purl note + rows');
+
+  findingBox.value = XSS + 'openssl';
+  findingBox.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await tick(20);
+  assert.equal(doc.querySelectorAll('[data-action="pick-finding"]').length, 1, 'poisoned finding row rendered');
+  assertNoInjection(dom, 'finding picker + query note');
+
+  doc.querySelector('[data-action="pick-finding"]').click();
+  await tick(20);
+  assert.ok(doc.getElementById('search-note').textContent.includes('onerror'), 'finding-id note shows the canary');
+  assertNoInjection(dom, 'finding id note + rows');
+
+  dom.window.close();
+});
