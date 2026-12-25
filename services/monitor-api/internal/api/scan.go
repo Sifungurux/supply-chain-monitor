@@ -1081,7 +1081,7 @@ func (h *handler) notifyNewComponents(id string) {
 // logged and nothing more. A document problem must never turn a good
 // scan into a failed one.
 func (h *handler) captureDocuments(ctx context.Context, a *artifact.Artifact, rawReport []byte) {
-	docs, genErrs := scanner.GenerateImageDocuments(ctx, rawReport, os.TempDir())
+	docs, genErrs := scanner.GenerateImageDocuments(ctx, rawReport, os.TempDir(), h.buildVersion)
 	for _, err := range genErrs {
 		slog.Warn("could not generate a document from the scan report (the scan itself succeeded)",
 			"artifact_id", a.ID, "err", err)

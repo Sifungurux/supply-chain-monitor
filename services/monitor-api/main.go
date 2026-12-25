@@ -1078,7 +1078,7 @@ func captureImageDocuments(ctx context.Context, rawReport []byte) {
 		return
 	}
 
-	docs, genErrs := scanner.GenerateImageDocuments(ctx, rawReport, "/tmp")
+	docs, genErrs := scanner.GenerateImageDocuments(ctx, rawReport, "/tmp", buildVersion)
 	for _, err := range genErrs {
 		log.Printf("scan-worker: document generation for artifact %s: %v (non-fatal, scan result unaffected)", artifactID, err)
 	}

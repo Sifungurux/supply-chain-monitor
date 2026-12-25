@@ -45,7 +45,7 @@ func requireTrivy(t *testing.T) {
 func TestGenerateImageDocuments(t *testing.T) {
 	requireTrivy(t)
 
-	docs, errs := GenerateImageDocuments(context.Background(), loadSampleTrivyReport(t), t.TempDir())
+	docs, errs := GenerateImageDocuments(context.Background(), loadSampleTrivyReport(t), t.TempDir(), "test")
 	if len(errs) != 0 {
 		t.Fatalf("expected no errors, got %v", errs)
 	}
@@ -108,7 +108,7 @@ func TestGenerateImageDocuments(t *testing.T) {
 func TestGenerateImageDocuments_InvalidReportReturnsErrorsNotPanic(t *testing.T) {
 	requireTrivy(t)
 
-	docs, errs := GenerateImageDocuments(context.Background(), []byte("not valid json"), t.TempDir())
+	docs, errs := GenerateImageDocuments(context.Background(), []byte("not valid json"), t.TempDir(), "test")
 	if len(docs) != 0 {
 		t.Errorf("expected no documents from an invalid report, got %d", len(docs))
 	}

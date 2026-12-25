@@ -2259,6 +2259,38 @@ and `file`:
      classification existed — this only ever adds precision, it never
      drops a finding.
 
+### SBOM conformance: CISA 2026 minimum elements
+
+Every image scan generates a CycloneDX SBOM (`trivy convert` of the scan's
+own report) and stores it as the artifact's `sbom` document. Before upload,
+`scanner.EnrichCycloneDX` adds what trivy leaves out and this service can
+truthfully supply. Documents in storage are never rewritten, so an SBOM
+generated before this change stays as it was until the next full scan. The
+check is `TestEnrichCycloneDX_MeetsCISAMinimumElements`
+(`internal/scanner/sbom_cisa_test.go`), run against a real trivy 0.77
+document. Status against **CISA's 2026 SBOM minimum elements** (the July
+2026 update to the 2021 NTIA list):
+
+| Element | Status | Where it comes from |
+|---|---|---|
+| Format name and version | met | `bomFormat` / `specVersion` (CycloneDX 1.7) |
+| SBOM version / serial number | met | `version`, `serialNumber` (trivy) |
+| Timestamp | met | `metadata.timestamp` (trivy) |
+| Tool name and version | met | `metadata.tools.components`: trivy (trivy) **and** `supply-chain-monitor@<build sha>` (added) |
+| Generation context | met | `metadata.lifecycles: [{phase: post-build}]` (added; every SBOM here is derived from a built image) |
+| Component name, version, supplier | met | trivy, per package |
+| Machine-processable identifier | met for packages | `purl` per package; trivy's single `operating-system` component carries none |
+| Component hash and algorithm | met for packages | `hashes` per package; not on the `operating-system` component |
+| License | met where known | `licenses` per package, as the package metadata declares it |
+| Dependency relationships / transitive coverage | met as far as trivy sees | `dependencies`; a binary the image doesn't record in a package database is not described (the same reason sbom-mode and image-mode scans differ) |
+| SBOM author | **not met** | trivy and this service are recorded as *tools*. No author entity is claimed, because nothing here can truthfully name the organisation responsible for the image |
+| SBOM signature | **not met** | the document is stored, not signed. The chart's cosign machinery could sign it as an OCI referrer of the image; not built yet |
+
+Cite it as "conforms to the CISA 2026 SBOM minimum elements except author
+and signature" for SBOMs generated after this change. A document uploaded
+through `POST .../documents/sbom` is stored exactly as uploaded and is
+never enriched.
+
 ### Searching by component: which images ship this package?
 
 An SBOM answers "what is in this artifact". Stored as a document, that
