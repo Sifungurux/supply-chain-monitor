@@ -3160,9 +3160,16 @@ func runAPIServer() {
 		// MinVersion pinned rather than left to the Go default, which
 		// has moved over releases: an explicit floor is a property of
 		// this deployment, not of whichever toolchain built it.
-		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		//
+		// GetCertificate rather than handing the paths to
+		// ListenAndServeTLS, which reads them once: see certReloader.
+		reloader, err := newCertReloader(certFile, keyFile)
+		if err != nil {
+			fatal("could not load the TLS serving certificate", "cert", certFile, "err", err)
+		}
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: reloader.GetCertificate}
 		slog.Info("monitor-api listening with TLS", "addr", listenAddr, "cert", certFile)
-		if err := srv.ListenAndServeTLS(certFile, keyFile); err != nil && err != http.ErrServerClosed {
+		if err := srv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
 			fatal("server error", "err", err)
 		}
 		return
