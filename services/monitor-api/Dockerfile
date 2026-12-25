@@ -274,7 +274,14 @@ RUN set -eux; \
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # ca-certificates is the one genuine runtime dependency: trivy, grype
 # and oras all make TLS calls to registries and DB mirrors.
-RUN apk add --no-cache ca-certificates
+#
+# `apk upgrade` first: the digest pins the base, but Alpine fixes
+# packages in the 3.25 repo long before it republishes the base image.
+# Measured 2026-12-25: the newest alpine:3.25 digest still shipped
+# busybox/ssl_client 1.38.0-r9 (three High CVEs), while the repo had
+# r13. This takes only 3.25-branch security updates on top of the
+# pinned base; the shell the DB-pipeline Jobs need is still busybox.
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
 
 # malcontent (the optional second malware scanner, MALWARE_SCANNER) is
 # deliberately NOT installed here, and that is worth writing down so the
