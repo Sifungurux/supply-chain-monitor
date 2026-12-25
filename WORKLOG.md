@@ -5,7 +5,7 @@ Source: `supply-chain-monitor-report-2026-12-23.md` (kept untracked).
 
 ## Final summary (2026-12-25)
 
-**Outcome:** SUCCESS. Phase C iteration 2 was clean under the stated criterion. The only findings left are third-party binaries already at their latest release (blocked upstream). 28 fix commits on `review/2026-12-23-findings` (plus this worklog), not pushed. Every commit passed the full local CI gate. Every commit that touched runtime behaviour also passed a k3d deploy and smoke (register, scan, findings, policy, SBOM, dashboard).
+**Outcome:** SUCCESS, in 3 of the 5 allowed iterations. Iteration 1 produced C1-1..C1-7. Iteration 2 was NOT clean: automated review raised two Medium findings on C1-6, fixed as C1-6b, and the final advisor review found a migration race, fixed as C1-6c. Iteration 3, at HEAD b670edd, is clean under the stated criterion. The only findings left are bundled binaries (C1-3 needs your decision, C1-4 is blocked upstream). 29 fix commits on `review/2026-12-23-findings` (plus this worklog), not pushed. Every commit passed the full local CI gate. Every commit that touched runtime behaviour also passed a k3d deploy and smoke (register, scan, findings, policy, SBOM, dashboard).
 
 **Fixed (report worklist):**
 
@@ -35,22 +35,25 @@ Source: `supply-chain-monitor-report-2026-12-23.md` (kept untracked).
 - C1-1 busybox CVEs: 785dd88
 - C1-2 umoci: 9f798ec
 - C1-5 cluster Jobs: 985bbb4
-- C1-6 (Q-2) policy fail-open: 54621c7, 8c1c887
+- C1-6 (Q-2) policy fail-open: 54621c7, 8c1c887 (6b), b670edd (6c)
 - C1-7 init resources: f799637
 
 **Blocked:**
 - **SEC-2 fleet rescan:** `make rescan-before` must run against the rack, which this session has no access to.
 - **SEC-3 rack run:** `check-live-secrets` must run against the rack, same reason.
-- **C1-3 unpacker v0.9.1** (3 Critical / 17 High): needs a new Sifungurux/unpacker release built on Go ≥1.26.12/1.27.5 with x/net ≥0.64, grpc ≥1.83.1 and compress ≥1.20.2. That is another repo.
+- **C1-3 unpacker v0.9.1** (3 Critical / 17 High): **your decision.** It is your own repo. The split:
+  - stdlib (go1.26.6): 1 Critical, 11 High. A toolchain-only source build at the v0.9.1 commit, the umoci pattern, would clear these here.
+  - modules: the x/net Critical GO-2026-6612, plus x/net, grpc and compress Highs. These need a dependency bump, which means an unpacker release.
+  - Cutting v0.9.2 on Go 1.27.5 with x/net ≥0.64, grpc ≥1.83.1 and compress ≥1.20.2 clears all of it, with no new build stage to maintain here. Recommended.
 - **C1-4 trivy, grype, oras, cosign** (and umoci's residual compress/moby-user): all are at their latest release and built on go1.27.3/1.27.4. The fix is upstream rebuilds, which the weekly tool-staleness job will surface.
 
-**Scanner proof (HEAD 8c1c887):**
+**Scanner proof (iteration 3, HEAD b670edd, image monitor-api:b670edd built from the clean tree):**
 - govulncheck: "No vulnerabilities found."
 - gosec: 44 issues, all triaged, none new.
 - trivy fs: 0 vulns, 0 secrets, 0 HIGH/CRITICAL misconfig.
 - trivy config charts/: HIGH/CRITICAL exit 0.
 - actionlint: clean.
-- grype: only C1-3/C1-4.
+- grype: 0 matches outside the six bundled binaries, which are C1-3/C1-4.
 
 Details are in the Phase C sections below.
 
@@ -58,8 +61,13 @@ Details are in the Phase C sections below.
 - Run the TLS-default upgrade flip (S-5) and verify BackendTLSPolicy on Envoy Gateway.
 - Check callers of NodePort 30300, now ClusterIP.
 - CI keys that upload SBOMs now need `results:write`.
-- After upgrade, artifacts whose latest full scan was partial fail `requireScanWithinDays` until rescanned (C1-6). The one-time backfill also flags rows whose last sbom sweep failed.
-- Run the cluster Jobs' uid 26 against a Longhorn backup PVC (k3d's local-path is world-writable).
+- After upgrade, artifacts whose latest full scan was partial fail `requireScanWithinDays` (C1-6). The one-time backfill also flags rows whose last sbom sweep failed.
+  - A rescan clears it only if the failure was transient. An artifact whose scanner fails every round now fails the rule permanently, by intent.
+  - Before anything gates on `/policy`, size it on the rack: `select count(*) filter (where last_scan_error_at = last_scan_at), count(*) filter (where last_scan_error_at > last_scan_at) from artifacts;`
+  - On dev: 1 of 16 flagged (a misregistered chart).
+  - The trivy-401-on-mirrored-refs issue reports "scanned" with no error, so this flag does not catch that coverage loss either.
+- Residual: a policy WITHOUT `requireScanWithinDays` still passes on a partial scan (deliberately scoped; see C1-6).
+- Run the cluster Jobs' uid 26 against a Longhorn backup PVC (k3d's local-path is world-writable). Also check the restore Job's 512Mi limit at rack row sizes: only a 4.7M dump was restored here, both plain and encrypted.
 
 **Suggested roadmap edits:**
 - S-3, S-5, S-6 and S-10 rows are already updated in their commits. H-5 was marked done in d658e82.
@@ -145,7 +153,7 @@ Worklist (classified):
 |---|---|---|---|
 | C1-1 | High | Runtime base alpine:3.25 ships busybox/ssl_client 1.38.0-r9 (CVE-2026-124747, -38753, -38755); fix r13 is in the 3.25 repo but no newer base digest has it | fix: `apk upgrade` in final stage |
 | C1-2 | High | umoci pinned at v0.4.7 (2021): logrus 1.6.0, runc rc90 advisories in the shipped binary, run against untrusted images in scan Jobs | fixed in 9f798ec; residual 1H/1M in umoci v0.6.0 go.mod (compress 1.11.3, moby/sys/user 0.4.0) → **blocked upstream** with C1-4 |
-| C1-3 | Critical | unpacker v0.9.1 (latest) built with go1.26.6, x/net 0.57, grpc 1.82.1, klauspost/compress 1.19.2 | **blocked** — needs a new release of Sifungurux/unpacker built on Go ≥1.26.12/1.27.5 with x/net ≥0.64, grpc ≥1.83.1, compress ≥1.20.2; that is another repo, not buildable-from-source here without shipping an unreleased variant |
+| C1-3 | Critical | unpacker v0.9.1 (latest) built with go1.26.6, x/net 0.57, grpc 1.82.1, klauspost/compress 1.19.2 | **blocked — your decision**: stdlib subset (1C/11H) clearable by a toolchain-only source build here; module subset (x/net Critical, grpc, compress) needs an unpacker release. Recommended: cut v0.9.2. See summary |
 | C1-4 | High | trivy/grype/oras/cosign (all latest) built with go1.27.3/1.27.4 (GO-2026-7037/7038, fixed 1.27.5), x/net 0.62/0.63 | **blocked** — every tool is already at its latest release (check-tool-staleness.sh: all ok); the fix is upstream rebuilds, which the weekly tool-staleness workflow will surface |
 | C1-5 | Medium | cluster/check-live-secrets-job.yaml, postgres-list-backups-job.yaml, postgres-restore-job.template.yaml: no securityContext (root, privilege escalation, no seccomp; trivy KSV-0118 HIGH) | fix + run each |
 | C1-6 | Medium | Q-2: `/policy` passes while the latest full scan recorded scanner errors (incomplete coverage) — fail-open gate | fix |
@@ -190,4 +198,27 @@ Manual pass over iteration-1 changes:
 
 Also seen, discarded as Low/non-security: a Helm chart registered as `type: file` fails every scan with "oras pull produced no files". Helm layers have no title annotation, and charts go through image mode (unpacker `-m helm`). It fails closed and loudly, but the user guide never says how to register a chart.
 
-**Result: clean pass.** No new security finding and no High/Medium item beyond the blocked C1-3/C1-4. Converged in 2 of the 5 allowed iterations.
+**Result: NOT clean.** Its scanners showed nothing new, but the C1-6 diff then drew two Medium findings in automated review (C1-6b) and a migration race in the advisor review (C1-6c). Both went back through Phase B.
+
+## Phase C — iteration 3 (2026-12-25), final HEAD b670edd
+
+| Scanner | Result |
+|---|---|
+| govulncheck (pinned toolchain) | No vulnerabilities found |
+| gosec | 44 issues, 0 new rule/file pairs vs iteration 1 |
+| trivy 0.77.0 fs vuln,secret,misconfig | 0 vulns, 0 secrets, 0 HIGH/CRITICAL; 15 MEDIUM = the triaged set |
+| trivy config charts/ HIGH,CRITICAL | exit 0 |
+| actionlint | clean |
+| grype on monitor-api:b670edd (clean-tree build) | 0 matches outside the six bundled binaries; those = C1-3/C1-4 |
+
+Manual pass over the C1-6/6b/6c diff:
+- The flag is written in exactly two places: a full round's outcome, and the panic path for full rounds only.
+- Read and write are wired through select/scan/update.
+- No handler decodes client JSON into Artifact, so a client cannot clear the flag.
+- The rule is ordered after "never scanned" and before age.
+- The migration is one-time and tolerates a concurrent replica.
+- Encrypted restore verified live (C1-5 addendum).
+
+**Result: clean pass.** No new security finding and no High/Medium item beyond C1-3 (your decision) and C1-4 (upstream).
+| C1-6c | one-time backfill tolerates a concurrent replica (duplicate_column) | verified | b670edd | race test: fails round 0 without handler (42701), PASS with; gate + deploy + smoke green |
+| C1-5 (addendum) | encrypted restore path under the hardened Job | verified | 985bbb4 | k3d: throwaway GPG key → encrypted backup (list: "yes (key)", checksum ok) → API scaled to 0, schema emptied → `db-restore` with GPG_PRIVATE_KEY_FILE: key imported into the /tmp emptyDir as uid 26 on RO rootfs, checksum verified, counts identical (16/1800/30/2230/5), lent key removed. **Unverified:** the 512Mi restore limit at rack row sizes (exercised on a 4.7M dump only) |
