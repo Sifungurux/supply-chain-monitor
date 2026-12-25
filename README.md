@@ -153,7 +153,10 @@ helm install supply-chain-monitor ./charts/supply-chain-monitor \
 ```
 
 You need a `StorageClass` (Postgres, the registry, and the scanner DB caches
-all want PVCs), and cert-manager if you want the TLS the chart can issue. For
+all want PVCs), and cert-manager: by default the chart issues TLS for the
+Gateway, the registry, Postgres and the API from a private CA. Without
+cert-manager, set all four `*.tls.enabled` to `false` (see [In-cluster TLS
+for the API](docs/operations.md#in-cluster-tls-for-the-api)). For
 the GitOps path, see [docs/operations.md § GitOps
 (Flux)](docs/operations.md#gitops-flux).
 
@@ -181,7 +184,6 @@ the reasoning for its default inline.
 | Value | Default | Recommended | Why |
 |---|---|---|---|
 | `monitorApi.apiKeyScopes` | `""` (unenforced) | `dashboard=read\|scan;sweep=read\|scan` | Without scopes every in-cluster consumer holds full authority. Dashboard reach == dashboard key |
-| `monitorApi.tls.enabled` | `false` | `true` | In-cluster TLS for the API, including the scan-worker's document upload |
 | `monitorApi.requireDigest` | `false` | `true` for pipelines you control | Makes an unverifiable ref land as `unsafe: true` instead of silently trusted |
 | `monitorApi.cosign.enabled` | `false` | `true`, **scoped** | Needs `certIdentityRegexp` + `certOIDCIssuer` or it refuses to start. Note: unsigned is a `high` finding, so enabling it against a fleet of upstream images lights up every one of them |
 | `monitorApi.sweepSbom.enabled` | `false` | `true` | Re-derives CVEs from stored SBOMs nightly — a CVE published today surfaces fleet-wide tomorrow, at a fraction of the IO of a full rescan |
@@ -228,23 +230,24 @@ and [docs/operations.md](docs/operations.md).
 ## Use it
 
 ```bash
+make ca-cert && export CURL_CA_BUNDLE=$PWD/scm-ca.crt   # the API serves TLS
 AUTH=(-H "Authorization: Bearer $SCM_API_KEY")
 
 # register something your pipeline just built
 curl -s "${AUTH[@]}" -H 'Content-Type: application/json' \
   -d '{"ref":"ghcr.io/acme/checkout:2.4.1","type":"image"}' \
-  localhost:8080/api/v1/artifacts
+  https://localhost:8080/api/v1/artifacts
 
 # scan it (202 — it runs in a Job)
-curl -s -X POST "${AUTH[@]}" localhost:8080/api/v1/artifacts/$ID/scan
+curl -s -X POST "${AUTH[@]}" https://localhost:8080/api/v1/artifacts/$ID/scan
 
 # ask whether it may ship
-curl -s "${AUTH[@]}" localhost:8080/api/v1/artifacts/$ID/policy
+curl -s "${AUTH[@]}" https://localhost:8080/api/v1/artifacts/$ID/policy
 # => {"pass":false,"configured":true,
 #     "violations":[{"rule":"maxSeverity","detail":"...","finding_id":"CVE-2024-1234"}]}
 
 # which images still ship this CVE?
-curl -s "${AUTH[@]}" "localhost:8080/api/v1/findings/CVE-2024-1234/artifacts"
+curl -s "${AUTH[@]}" "https://localhost:8080/api/v1/findings/CVE-2024-1234/artifacts"
 ```
 
 Swagger UI is at `/swagger`, the spec at `/openapi.yaml`.

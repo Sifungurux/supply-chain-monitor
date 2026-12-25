@@ -208,9 +208,14 @@ make test-artifact    # in another — registers a test image artifact
 Or skip port-forwarding:
 
 - **colima**: `create-cluster.sh` prints a VM address (from `--network-address`) —
-  `curl <vm-address>:30300/healthz`, dashboard at `http://<vm-address>:30301`.
+  `curl --cacert scm-ca.crt --resolve localhost:30300:<vm-address> https://localhost:30300/healthz`,
+  dashboard at `http://<vm-address>:30301`.
 - **podman**: k3d's config maps the NodePorts straight to localhost —
-  `curl localhost:30300/healthz`, dashboard at `http://localhost:30301`.
+  `curl --cacert scm-ca.crt https://localhost:30300/healthz`, dashboard at `http://localhost:30301`.
+
+(`make ca-cert` writes `scm-ca.crt`; see [In-cluster TLS for the
+API](#in-cluster-tls-for-the-api). With `monitorApi.tls.enabled=false`
+it is plain `http://`.)
 
 ## Dashboard
 
@@ -323,7 +328,7 @@ is anything but local and throwaway, the same caveat as
 missing `Bearer ` prefix gets a `401`.
 
 ```bash
-curl -s localhost:8080/api/v1/artifacts \
+curl -s https://localhost:8080/api/v1/artifacts \
   -H "Authorization: Bearer $API_KEY"
 ```
 
@@ -335,7 +340,7 @@ is 200 (a larger `limit` is a `400`, not a silent clamp), and
 `?status=` / `?type=` narrow the set server-side:
 
 ```bash
-curl -s "localhost:8080/api/v1/artifacts?limit=100&offset=100&status=scanned&type=image" \
+curl -s "https://localhost:8080/api/v1/artifacts?limit=100&offset=100&status=scanned&type=image" \
   -H "Authorization: Bearer $API_KEY"
 ```
 
@@ -410,10 +415,54 @@ in. Terminating TLS in front of the dashboard alone encrypted its HTML
 and left the token in cleartext, which was the whole thing TLS was
 added to fix.
 
-`monitor-api`'s direct NodePort (30300) still works and is still plain
-HTTP — an additional path in, not a replacement. A page loaded from the
-dashboard's own NodePort (30301) reaches the API there, because that
-nginx serves static files and proxies nothing.
+`monitor-api`'s direct NodePort (30300) still works. Since monitor-api
+serves TLS by default (next section) it speaks **HTTPS** there, from the
+release's private CA. It is an additional path in, not a replacement.
+
+### In-cluster TLS for the API
+
+`monitorApi.tls.enabled` is **on by default** (since 2026-12-25; S-5's
+first slice). monitor-api serves HTTPS on 8080 with a cert-manager
+certificate from the chart's private CA (`scm-ca-tls`), and every
+in-cluster caller switches scheme with it: the dashboard proxy (verified
+with `proxy_ssl_verify on`), both sweep CronJobs, the scan workers'
+document upload and download, and the ServiceMonitor. Those hops carry
+the dashboard key, the sweep keys and the per-Job scan tokens.
+
+- **The Gateway route keeps working** because the chart also renders a
+  `BackendTLSPolicy` (`templates/gateway/backendtlspolicy-api.yaml`).
+  Without one, a Gateway talks plaintext to an HTTPS backend: `/api`
+  returns 400 (Traefik) or 503 (Envoy Gateway) while every status
+  reports healthy. The policy references the CA **Secret**. Gateway API
+  calls a Secret reference implementation-specific (ConfigMap is core).
+  It is verified on Traefik 3. On another controller, check
+  `kubectl -n supply-chain-monitor get backendtlspolicy scm-monitor-api -o yaml`
+  for `ResolvedRefs=True`.
+- **Host-side callers need the CA.** The certificate names `localhost`
+  and `127.0.0.1`, so both `make port-forward` and the NodePort verify:
+
+  ```bash
+  make ca-cert                                   # writes ./scm-ca.crt
+  export CURL_CA_BUNDLE=$PWD/scm-ca.crt          # curl honours it natively
+  curl https://localhost:8080/healthz            # after make port-forward
+  ```
+
+  `make test-artifact`, `cluster/rescan-before.sh` and
+  `cluster/load-test-clamav.sh` default to `https://localhost:8080`.
+- **Needs cert-manager.** The CA exists whenever gateway, registry or
+  Postgres TLS is on (all three are by default). On a cluster without
+  cert-manager, turn all four off, including
+  `monitorApi.tls.enabled=false`. With only the first three off, the
+  chart fails to render and its message names this opt-out.
+
+**Upgrading an existing install flips it.** A release that never set
+`monitorApi.tls.enabled` goes from HTTP to HTTPS on the next upgrade.
+Everything the chart deploys follows automatically. What does not
+follow is anything **outside** the chart that calls monitor-api over
+`http://`: scripts against the NodePort or a port-forward, a Prometheus
+not using the chart's ServiceMonitor, or a CI job. Point those at
+`https://` with the CA, or pin `monitorApi.tls.enabled: false` until
+they are ready.
 
 **Reaching HTTPS from your host needs two things this chart does not
 control:**
@@ -827,31 +876,31 @@ Example flow:
 AUTH=(-H "Authorization: Bearer $API_KEY")
 
 # register a container image artifact
-curl -s -X POST localhost:8080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"alpine:3.19","type":"image"}'
 # => {"id":"...", "ref":"alpine:3.19", "type":"image", "status":"registered", ...}
 
 # tell the monitor it just left the "build" stage of your pipeline
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/stage "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/stage "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"stage":"build","note":"CI job #482"}'
 
 # scan it: for type=image this runs Trivy (CVEs) *and* unpacker+ClamAV
 # (malware) and merges both into the same artifact
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/scan "${AUTH[@]}"
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/scan "${AUTH[@]}"
 
 # check results -- cve_findings from trivy, malware_findings from clamav,
 # misconfiguration_findings/secret_findings/other_findings from parsed
 # SARIF, classified per-result (see "SBOM and SARIF scanning" below)
-curl -s localhost:8080/api/v1/artifacts/<id> "${AUTH[@]}"
+curl -s https://localhost:8080/api/v1/artifacts/<id> "${AUTH[@]}"
 
 # search findings by id or title when you don't have the exact id
-curl -s "${AUTH[@]}" --get --data-urlencode 'q=log4j' localhost:8080/api/v1/findings
+curl -s "${AUTH[@]}" --get --data-urlencode 'q=log4j' https://localhost:8080/api/v1/findings
 
 # find every artifact still affected by a given finding (e.g. after a
 # fix ships, confirm nothing registered still carries this CVE)
-curl -s localhost:8080/api/v1/findings/CVE-2024-1234/artifacts "${AUTH[@]}"
+curl -s https://localhost:8080/api/v1/findings/CVE-2024-1234/artifacts "${AUTH[@]}"
 ```
 
 ### Registering many artifacts at once
@@ -875,7 +924,7 @@ never comparable. Official images are mirrored at
 for the same reason.
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts/bulk "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/bulk "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d @testdata/bulk-test-images.json
 # => {"created":100,"failed":0,"duplicates":0,"results":[{"ref":"alpine:3.19","type":"image","artifact":{...}}, ...]}
@@ -894,7 +943,7 @@ artifact into `scm-registry` and points the artifact at the copy, keeping
 the ref you registered as `source_ref`:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"ghcr.io/acme/checkout:2.4.1","type":"image"}'
 # => {"id":"...",
@@ -958,7 +1007,7 @@ just an exact repeated ref string.
 `POST /api/v1/artifacts` returns `409 Conflict` for a genuine duplicate:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"alpine:latest","type":"image"}'
 # => {"error":"an artifact with this digest is already registered", "digest":"sha256:...",
@@ -1135,11 +1184,11 @@ every scanner failed:
 
 ```bash
 curl -s -o /dev/null -w '%{http_code} %header{Location}\n' \
-  -X POST localhost:8080/api/v1/artifacts/$ID/scan \
+  -X POST https://localhost:8080/api/v1/artifacts/$ID/scan \
   -H "Authorization: Bearer $API_KEY"
 # 202 /api/v1/artifacts/8f14e45fceea167a
 
-curl -s localhost:8080/api/v1/artifacts/$ID \
+curl -s https://localhost:8080/api/v1/artifacts/$ID \
   -H "Authorization: Bearer $API_KEY" | jq -r .status
 # scanning  ... then: scanned
 ```
@@ -1384,7 +1433,7 @@ either indefinitely — and every artifact costs a row, its findings, its
 stage history, and a share of every list the dashboard polls every 10s.
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"alpine:3.19","type":"image"}'
 # => 403 {"error":"artifact limit reached (500) -- delete artifacts to free
@@ -1488,7 +1537,7 @@ naming which cap refused so an operator knows which knob to turn.
 
 ```bash
 curl -s -o /dev/null -w '%{http_code} %header{Retry-After}\n' \
-  -X POST localhost:8080/api/v1/artifacts/$ID/scan \
+  -X POST https://localhost:8080/api/v1/artifacts/$ID/scan \
   -H "Authorization: Bearer $API_KEY"
 # 429 10
 ```
@@ -1512,7 +1561,7 @@ happens -- and a mismatch (or an unresolvable ref) no longer refuses
 registration. The artifact is still created, just with `"unsafe": true`:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"alpine:3.19","type":"image","expected_digest":"sha256:claimed..."}'
 # resolved digest doesn't match "sha256:claimed..." ->
@@ -1542,7 +1591,7 @@ scan-worker Jobs are covered too. Refused with a `400`:
   unspecified address.
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"169.254.169.254/latest/meta-data:1","type":"image"}'
 # {"error":"ref host \"169.254.169.254\" resolves to a link-local address -- refused (set REF_HOST_ALLOWLIST to permit it)"}
@@ -1573,7 +1622,7 @@ a SAST tool run in CI -- and you just want to record the result,
 with no fetch or re-scan of `ref` involved at all:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/findings "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/findings "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{
     "bucket": "malware",
@@ -1680,7 +1729,7 @@ valid OpenVEX for other tools:
 to a Dockerfile or produced by `vexctl create` looks like:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   --data-binary @vex.json
 ```
@@ -1690,7 +1739,7 @@ body, so a one-off assessment can go inline, and a generator can pipe
 straight in:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"statements":[{"vulnerability":{"name":"CVE-2024-1234"},
        "status":"not_affected","justification":"component_not_present"}]}'
@@ -1698,7 +1747,7 @@ curl -s -X POST localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
 # anything that writes an OpenVEX document to stdout (vexctl, a build
 # step, jq) can pipe straight in -- see vexctl's own docs for its flags
 vexctl create <args> \
-  | curl -s -X POST localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
+  | curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
       -H 'Content-Type: application/json' --data-binary @-
 ```
 
@@ -1759,7 +1808,7 @@ open until something merges it.
 
 ```bash
 # the finding itself
-curl -s "${AUTH[@]}" localhost:8080/api/v1/artifacts/<id> \
+curl -s "${AUTH[@]}" https://localhost:8080/api/v1/artifacts/<id> \
   | jq '.cve_findings[] | select(.status == "not_affected")
         | {id, status, justification}'
 ```
@@ -1775,7 +1824,7 @@ vulnerability and it reopens immediately, on the same upload path that
 applies one:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"statements":[{"vulnerability":{"name":"CVE-2024-1234"},"status":"affected"}]}'
 ```
@@ -2050,7 +2099,7 @@ Check what you are about to gate before turning it on:
 
 ```bash
 curl -s -H "Authorization: Bearer $SCM_API_KEY" \
-  "http://localhost:30300/api/v1/artifacts?limit=500" \
+  "https://localhost:30300/api/v1/artifacts?limit=500" \
   | jq -r '.artifacts[] | select(.type=="image") | .provenance // "(never checked)"' \
   | sort | uniq -c | sort -rn
 ```
@@ -2075,7 +2124,7 @@ or `refPrefixes` having been narrowed — not anything about the artifacts.
 
 ```bash
 curl -s -H "Authorization: Bearer $SCM_API_KEY" \
-  http://localhost:30300/api/v1/artifacts/$ARTIFACT_ID/policy
+  https://localhost:30300/api/v1/artifacts/$ARTIFACT_ID/policy
 ```
 
 ```json
@@ -2095,7 +2144,7 @@ As a build step that fails on a violation and prints why:
 
 ```bash
 policy=$(curl -sf -H "Authorization: Bearer $SCM_API_KEY" \
-  "http://localhost:30300/api/v1/artifacts/$ARTIFACT_ID/policy") || {
+  "https://localhost:30300/api/v1/artifacts/$ARTIFACT_ID/policy") || {
     echo "could not reach the policy endpoint" >&2; exit 2; }
 
 if [ "$(printf '%s' "$policy" | jq -r .pass)" != "true" ]; then
@@ -2140,7 +2189,7 @@ component search does:
 ```bash
 # 1. which ids exist, and where's the weight?
 curl -s "${AUTH[@]}" --get --data-urlencode 'q=log4j' \
-  localhost:8080/api/v1/findings
+  https://localhost:8080/api/v1/findings
 ```
 ```json
 { "total": 2, "findings": [
@@ -2151,7 +2200,7 @@ curl -s "${AUTH[@]}" --get --data-urlencode 'q=log4j' \
 ```
 ```bash
 # 2. exactly which artifacts are still affected by the one you meant
-curl -s "${AUTH[@]}" localhost:8080/api/v1/findings/CVE-2021-44228/artifacts
+curl -s "${AUTH[@]}" https://localhost:8080/api/v1/findings/CVE-2021-44228/artifacts
 ```
 
 `q` matches a substring of the finding id *or* its title,
@@ -2246,7 +2295,7 @@ vendor-supplied document), upload it yourself:
 curl -s -X POST "${AUTH[@]}" \
   -H 'Content-Type: application/vnd.cyclonedx+json' \
   --data-binary @sbom.json \
-  localhost:8080/api/v1/artifacts/<id>/documents/sbom
+  https://localhost:8080/api/v1/artifacts/<id>/documents/sbom
 ```
 
 CycloneDX and SPDX are both read, and in JSON only. They're told apart
@@ -2263,7 +2312,7 @@ dependencies as nesting rather than a flat list.
 ```bash
 # 1. which openssl packages actually exist, and where's the weight?
 curl -s "${AUTH[@]}" --get --data-urlencode 'q=openssl' \
-  localhost:8080/api/v1/components
+  https://localhost:8080/api/v1/components
 ```
 ```json
 { "total": 3, "packages": [
@@ -2276,7 +2325,7 @@ curl -s "${AUTH[@]}" --get --data-urlencode 'q=openssl' \
 # 2. exactly which artifacts contain the one you meant
 curl -s "${AUTH[@]}" \
   --get --data-urlencode 'purl=pkg:apk/alpine/openssl@3.1.4-r6?arch=x86_64&distro=3.19.1' \
-  localhost:8080/api/v1/components
+  https://localhost:8080/api/v1/components
 ```
 
 `q` matches a substring of either the package name or the purl,
@@ -2339,11 +2388,11 @@ Some details worth knowing:
   back, which is idempotent:
 
   ```bash
-  for id in $(curl -s "${AUTH[@]}" 'localhost:8080/api/v1/artifacts?limit=200' \
+  for id in $(curl -s "${AUTH[@]}" 'https://localhost:8080/api/v1/artifacts?limit=200' \
                 | jq -r '.artifacts[] | select(.has_sbom) | .id'); do
-    curl -s "${AUTH[@]}" "localhost:8080/api/v1/artifacts/$id/documents/sbom" -o /tmp/sbom.json
+    curl -s "${AUTH[@]}" "https://localhost:8080/api/v1/artifacts/$id/documents/sbom" -o /tmp/sbom.json
     curl -s -o /dev/null -X POST "${AUTH[@]}" -H 'Content-Type: application/vnd.cyclonedx+json' \
-      --data-binary @/tmp/sbom.json "localhost:8080/api/v1/artifacts/$id/documents/sbom"
+      --data-binary @/tmp/sbom.json "https://localhost:8080/api/v1/artifacts/$id/documents/sbom"
   done
   ```
 
@@ -2390,7 +2439,7 @@ oras` if you don't already have it, same as for
 oras push --ca-file scm-ca.crt -u scm-writer -p "$SCM_WRITER_PASSWORD" localhost:30500/scans/app-sarif:1 results.sarif
 
 # register it -- ref is the registry reference, not a local path
-curl -s -X POST localhost:8080/api/v1/artifacts \
+curl -s -X POST https://localhost:8080/api/v1/artifacts \
   -H "Authorization: Bearer $API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"scm-registry.supply-chain-monitor.svc.cluster.local:5000/scans/app-sarif:1","type":"sarif"}'
@@ -2889,8 +2938,8 @@ silently overwriting the other — see `CoalesceSameIDSources` in
 `internal/artifact/merge.go`.
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/scan -H 'Authorization: Bearer <key>'
-curl -s localhost:8080/api/v1/artifacts/<id> -H 'Authorization: Bearer <key>' | \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/scan -H 'Authorization: Bearer <key>'
+curl -s https://localhost:8080/api/v1/artifacts/<id> -H 'Authorization: Bearer <key>' | \
   jq '.cve_findings[] | {id, source}'
 # under cveScanner: both, a CVE both tools found: {"id":"CVE-2024-1234","source":"grype, trivy"}
 ```

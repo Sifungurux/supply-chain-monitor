@@ -95,7 +95,7 @@ ifeq ($(SCM_RUNTIME),podman)
 export DOCKER_HOST := $(shell (podman system connection ls --format json | jq -r '.[] | select(.Default==true) | .URI') 2>/dev/null)
 endif
 
-.PHONY: cluster-up cluster-down cluster-destroy flux-install git-auth git-test chart-secrets check-live-secrets backup-key remirror rescan-before gateway-api-install build test-image vulncheck trivy-config deploy undeploy port-forward logs scan-jobs test-artifact test test-api test-postgres test-dashboard test-swagger-docs check-dashboard-configmap check-alert-rules check-duplicate-keys check-k8s-manifests check-go-image-pin helm-lint helm-template test-backup-scripts db-shell lock-deps db-backup db-restore db-backups-list load-test-clamav
+.PHONY: cluster-up cluster-down cluster-destroy flux-install git-auth git-test chart-secrets check-live-secrets backup-key remirror rescan-before gateway-api-install build test-image vulncheck trivy-config deploy undeploy port-forward ca-cert logs scan-jobs test-artifact test test-api test-postgres test-dashboard test-swagger-docs check-dashboard-configmap check-alert-rules check-duplicate-keys check-k8s-manifests check-go-image-pin helm-lint helm-template test-backup-scripts db-shell lock-deps db-backup db-restore db-backups-list load-test-clamav
 
 cluster-up:
 	SCM_RUNTIME=$(SCM_RUNTIME) ./cluster/create-cluster.sh
@@ -508,6 +508,15 @@ undeploy:
 port-forward:
 	kubectl -n supply-chain-monitor port-forward svc/monitor-api 8080:8080
 
+# Writes this release's private CA to ./scm-ca.crt (a public cert, no
+# key). monitor-api serves TLS from it by default, and its certificate
+# names localhost, so after `make port-forward`:
+#   export CURL_CA_BUNDLE=$PWD/scm-ca.crt
+#   curl https://localhost:8080/healthz
+ca-cert:
+	kubectl -n supply-chain-monitor get secret scm-ca-tls -o jsonpath='{.data.ca\.crt}' | base64 --decode > scm-ca.crt
+	@echo "wrote scm-ca.crt -- export CURL_CA_BUNDLE=$(CURDIR)/scm-ca.crt"
+
 logs:
 	kubectl -n supply-chain-monitor logs -l app=monitor-api -f
 
@@ -579,12 +588,17 @@ db-restore:
 # section). No fallback value here on purpose -- guessing wrong would
 # just be a confusing 401, a missing SCM_API_KEY should fail loudly
 # instead.
-test-artifact:
+#
+# monitorApi.tls is on by default, so this speaks https to the
+# port-forward and verifies against the release's CA (`make ca-cert`).
+# Deployed with monitorApi.tls.enabled=false? SCM_API_URL=http://localhost:8080.
+SCM_API_URL ?= https://localhost:8080
+test-artifact: $(if $(filter https://%,$(SCM_API_URL)),ca-cert)
 	@if [ -z "$(SCM_API_KEY)" ]; then \
 		echo "SCM_API_KEY is required, e.g.: SCM_API_KEY=... make test-artifact" >&2; \
 		exit 1; \
 	fi
-	curl -s -X POST localhost:8080/api/v1/artifacts \
+	CURL_CA_BUNDLE=$(CURDIR)/scm-ca.crt curl -s -X POST $(SCM_API_URL)/api/v1/artifacts \
 		-H "Authorization: Bearer $(SCM_API_KEY)" \
 		-H 'Content-Type: application/json' \
 		-d '{"ref":"alpine:3.19","type":"image"}' | tee /tmp/scm-artifact.json

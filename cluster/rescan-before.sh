@@ -18,7 +18,8 @@
 # image-mode scan missed.
 #
 # Usage (API reachable, e.g. `make port-forward` in another terminal):
-#   SCM_API=http://localhost:8080 API_KEY=... ./cluster/rescan-before.sh
+#   make ca-cert && export CURL_CA_BUNDLE=$PWD/scm-ca.crt   # monitorApi.tls (default)
+#   API_KEY=... ./cluster/rescan-before.sh   # SCM_API defaults to https://localhost:8080
 #   BEFORE=2026-10-01T00:00:00Z DRY_RUN=1 ./cluster/rescan-before.sh
 # The key needs `read` and `scan`. It is sent only to SCM_API and never
 # echoed.
@@ -28,7 +29,7 @@
 # same artifact, so it never outruns the cluster.
 set -euo pipefail
 
-SCM_API="${SCM_API:-http://localhost:8080}"
+SCM_API="${SCM_API:-https://localhost:8080}"
 BEFORE="${BEFORE:-2026-09-21T08:08:03Z}"
 DRY_RUN="${DRY_RUN:-0}"
 : "${API_KEY:?set API_KEY (needs read + scan scopes)}"

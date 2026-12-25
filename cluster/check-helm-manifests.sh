@@ -328,13 +328,65 @@ echo "== with every TLS feature off, no cert-manager objects render =="
 # and this check is what noticed, by failing. Anything that starts
 # issuing certificates has to be named here, or "every TLS feature off"
 # quietly stops meaning every.
-disabled_tls="$(helm template scm-ci charts/supply-chain-monitor \
+#
+# monitorApi.tls joined it when it became the default (2026-12-25). The
+# render is captured and checked for success separately: with stderr
+# discarded, a render that FAILS outright prints nothing, and "nothing"
+# contains zero Certificates -- this check passed vacuously exactly that
+# way until it was noticed.
+disabled_render="$(helm template scm-ci charts/supply-chain-monitor \
 	--set gateway.tls.enabled=false --set registry.tls.enabled=false \
-	--set postgres.tls.enabled=false \
-	2>/dev/null | grep -cE "kind: Certificate|kind: Issuer" || true)"
+	--set postgres.tls.enabled=false --set monitorApi.tls.enabled=false 2>&1)" || {
+	echo "ERROR: with every TLS gate off, the chart no longer renders:" >&2
+	printf '%s\n' "$disabled_render" | tail -3 >&2
+	exit 1
+}
+disabled_tls="$(printf '%s\n' "$disabled_render" | grep -cE "kind: Certificate|kind: Issuer" || true)"
 if [ "$disabled_tls" != "0" ]; then
-	echo "ERROR: with gateway.tls, registry.tls and postgres.tls all off, ${disabled_tls} cert-manager object(s) still rendered." >&2
+	echo "ERROR: with gateway, registry, postgres and monitorApi TLS all off, ${disabled_tls} cert-manager object(s) still rendered." >&2
 	echo "       A cluster without cert-manager CRDs must be able to render this chart." >&2
+	exit 1
+fi
+
+# ...and forgetting the monitorApi opt-out must fail LOUDLY, naming it,
+# rather than rendering a Certificate whose Issuer does not exist.
+echo "== monitorApi.tls without any CA fails with the opt-out named =="
+if no_ca="$(helm template scm-ci charts/supply-chain-monitor \
+	--set gateway.tls.enabled=false --set registry.tls.enabled=false \
+	--set postgres.tls.enabled=false 2>&1)"; then
+	echo "ERROR: monitorApi.tls.enabled with no CA rendered instead of failing." >&2
+	exit 1
+fi
+case "$no_ca" in
+*"monitorApi.tls.enabled=false"*) ;;
+*)
+	echo "ERROR: the no-CA failure does not name the monitorApi.tls.enabled=false opt-out:" >&2
+	printf '%s\n' "$no_ca" | tail -2 >&2
+	exit 1
+	;;
+esac
+
+# == the Gateway can reach a TLS-serving monitor-api ==
+#
+# A Gateway talks PLAINTEXT to a backend unless a BackendTLSPolicy says
+# otherwise, so monitorApi.tls without one turns every /api request
+# through the Gateway into a 400/503 while every status stays green.
+# That was the rack's state for three months.
+echo "== monitorApi.tls renders a BackendTLSPolicy for the API route =="
+btp_on="$(helm template scm-ci charts/supply-chain-monitor -s templates/gateway/backendtlspolicy-api.yaml)"
+for want in "kind: BackendTLSPolicy" "name: monitor-api" "name: scm-ca-tls" "hostname: monitor-api.default.svc.cluster.local"; do
+	case "$btp_on" in
+	*"$want"*) ;;
+	*)
+		echo "ERROR: the default render's BackendTLSPolicy is missing '$want'." >&2
+		exit 1
+		;;
+	esac
+done
+if helm template scm-ci charts/supply-chain-monitor --set monitorApi.tls.enabled=false \
+	| grep -q "kind: BackendTLSPolicy"; then
+	echo "ERROR: monitorApi.tls.enabled=false still renders a BackendTLSPolicy;" >&2
+	echo "       the Gateway would try TLS against a plaintext backend." >&2
 	exit 1
 fi
 

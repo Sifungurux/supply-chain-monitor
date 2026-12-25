@@ -1025,15 +1025,22 @@ monitorApi:
   # the registry already do this; monitor-api was the one
   # credential-carrying hop that did not (report S3).
   #
-  # Off by default: enabling rewrites every in-cluster caller's URL
-  # scheme at once, so it should be a deliberate switch rather than
-  # something an upgrade does silently. On a single-node cluster the
-  # risk it addresses is modest; on any multi-node or shared-CNI
-  # cluster it is real.
+  # ON by default since 2026-12-25 (S-5's first slice, pulled forward
+  # by the 2026-12-23 review). Scan tokens are single-use and
+  # artifact-scoped, but a plaintext hop still hands them to anything
+  # on the pod network, along with the dashboard and sweep keys.
   #
-  # Requires gateway.tls.enabled, which is what creates the CA issuer.
+  # Turning it on rewrites every in-cluster caller's URL scheme at once
+  # (dashboard proxy, sweeps, scan workers, ServiceMonitor) and adds a
+  # BackendTLSPolicy, so the Gateway's /api route keeps working
+  # (templates/gateway/backendtlspolicy-api.yaml). Host-side callers
+  # need the CA. See docs/operations.md, "In-cluster TLS for the API".
+  #
+  # Needs the chart's private CA, which exists whenever gateway, registry
+  # or postgres TLS is on (all three are, by default; cert-manager
+  # required). Opt out with false on a cluster without cert-manager.
   tls:
-    enabled: false
+    enabled: true
     duration: 2160h   # 90d
     renewBefore: 360h # 15d
   # Optional bearer token for GET /metrics (report S4). Empty leaves the

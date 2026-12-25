@@ -15,8 +15,8 @@
 # upgrade does silently -- and on a single-node cluster the risk it
 # addresses is modest.
 {{- if .Values.monitorApi.tls.enabled }}
-{{- if not .Values.gateway.tls.enabled }}
-{{- fail "monitorApi.tls.enabled requires gateway.tls.enabled: the serving certificate is issued by scm-ca-issuer, which templates/gateway/certificates.yaml creates. Enable the gateway CA, or point monitorApi.tls at an externally-managed Secret." }}
+{{- if not (or .Values.gateway.tls.enabled .Values.registry.tls.enabled .Values.postgres.tls.enabled) }}
+{{- fail "monitorApi.tls.enabled (the default) needs the chart's private CA, scm-ca-issuer, which templates/gateway/certificates.yaml creates when gateway, registry or postgres TLS is on -- and all three are off. Turn one back on (cert-manager required), or set monitorApi.tls.enabled=false to serve the API in plaintext inside the cluster." }}
 {{- end }}
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -42,6 +42,14 @@ spec:
     - {{ printf "monitor-api.%s" .Release.Namespace | quote }}
     - {{ printf "monitor-api.%s.svc" .Release.Namespace | quote }}
     - {{ printf "monitor-api.%s.svc.cluster.local" .Release.Namespace | quote }}
+    # For host-side callers: `make port-forward` and the NodePort both
+    # arrive as localhost, and without these names a client that verifies
+    # the certificate (as it should) has nothing to match. The CA is
+    # private to this release, so only clients handed scm-ca-tls trust
+    # the name at all.
+    - localhost
+  ipAddresses:
+    - 127.0.0.1
   issuerRef:
     name: scm-ca-issuer
     kind: Issuer
