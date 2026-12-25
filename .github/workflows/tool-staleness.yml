@@ -1,0 +1,31 @@
+name: Tool staleness
+
+# The five tools services/monitor-api/Dockerfile downloads (trivy, oras,
+# unpacker, grype, cosign) are pinned as ARGs with hand-maintained
+# checksums -- outside every ecosystem parser's reach, as
+# .github/dependabot.yml's own comment says. Dependabot therefore never
+# opens a PR for them, and on 2026-12-23 trivy had drifted five releases
+# (including a CA-compromise response) with nothing noticing.
+#
+# This job is the noticing. It fails, listing every tool pinned behind
+# its latest release; a red weekly run is the alert. It never bumps
+# anything -- a bump needs the checksums and a changelog read, per the
+# Dockerfile. All logic is in cluster/check-tool-staleness.sh so it runs
+# identically on a laptop and is covered by the shellcheck CI job.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compare tool pins against latest releases
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./cluster/check-tool-staleness.sh
