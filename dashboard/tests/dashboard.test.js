@@ -1529,7 +1529,7 @@ test('sends the saved API key as a Bearer Authorization header on every request'
       // Set before the inline script's IIFE runs (same timing
       // guarantee buildDom already relies on for window.fetch), so the
       // very first loadAll() call picks this up as state.apiKey.
-      window.localStorage.setItem('scm-api-key', 'secret123');
+      window.sessionStorage.setItem('scm-api-key', 'secret123');
     }
   });
 
@@ -1559,7 +1559,7 @@ test('shows a distinguishable message when the API key is missing or wrong (401)
   dom.window.close();
 });
 
-test('saving the form persists the API key to localStorage and re-sends it', async () => {
+test('saving the form keeps the API key in sessionStorage only, and re-sends it', async () => {
   const calls = [];
   const dom = buildDom({
     url: 'http://localhost:30301/',
@@ -1578,13 +1578,15 @@ test('saving the form persists the API key to localStorage and re-sends it', asy
   doc.getElementById('save-api').click();
   await tick(20);
 
-  assert.equal(dom.window.localStorage.getItem('scm-api-key'), 'freshly-typed-key');
+  assert.equal(dom.window.sessionStorage.getItem('scm-api-key'), 'freshly-typed-key');
+  // S-10: a hand-typed key must not outlive the tab on disk.
+  assert.equal(dom.window.localStorage.getItem('scm-api-key'), null, 'the key must never reach localStorage');
   const last = calls[calls.length - 1];
   assert.equal(last.headers['Authorization'], 'Bearer freshly-typed-key');
   dom.window.close();
 });
 
-test('uses window.SCM_CONFIG (injected by the render-config initContainer) when nothing is saved in localStorage', async () => {
+test('uses window.SCM_CONFIG (injected by the render-config initContainer) when nothing is saved in sessionStorage', async () => {
   const calls = [];
   const dom = buildDom({
     url: 'http://localhost:30301/',
@@ -1621,7 +1623,7 @@ test('uses window.SCM_CONFIG (injected by the render-config initContainer) when 
   dom.window.close();
 });
 
-test('a value saved in localStorage still overrides window.SCM_CONFIG', async () => {
+test('a value saved in sessionStorage still overrides window.SCM_CONFIG', async () => {
   const calls = [];
   const dom = buildDom({
     url: 'http://localhost:30301/',
@@ -1633,7 +1635,7 @@ test('a value saved in localStorage still overrides window.SCM_CONFIG', async ()
       return errorResponse(404, {});
     },
     beforeParseExtra(window) {
-      window.localStorage.setItem('scm-api-key', 'manually-saved-key');
+      window.sessionStorage.setItem('scm-api-key', 'manually-saved-key');
       window.SCM_CONFIG = { apiBase: 'http://injected-host:30300', apiKey: 'injected-key' };
     }
   });
@@ -3229,5 +3231,35 @@ test('XSS canaries: component and finding pickers, and all four search notes, re
   assert.ok(doc.getElementById('search-note').textContent.includes('onerror'), 'finding-id note shows the canary');
   assertNoInjection(dom, 'finding id note + rows');
 
+  dom.window.close();
+});
+
+// S-10: a key an OLDER build saved to localStorage is deleted on load,
+// not honoured and not migrated.
+test('a key left in localStorage by an older build is deleted on load and never sent', async () => {
+  const calls = [];
+  const dom = buildDom({
+    url: 'http://localhost:30301/',
+    fetchImpl(url, opts) {
+      calls.push({ url, headers: (opts && opts.headers) || {} });
+      if (url.endsWith('/api/v1/pipeline/stages')) return jsonResponse(SAMPLE_STAGES);
+      if (url.endsWith('/api/v1/stats')) return jsonResponse(SAMPLE_STATS);
+      if (isArtifactsList(url)) return artifactsPage([]);
+      return errorResponse(404, {});
+    },
+    beforeParseExtra(window) {
+      window.localStorage.setItem('scm-api-key', 'stale-persisted-key');
+      window.localStorage.setItem('scm-api-base', 'http://stale-host:30300');
+    }
+  });
+
+  await tick(20);
+  assert.equal(dom.window.localStorage.getItem('scm-api-key'), null, 'the persisted key is removed');
+  assert.equal(dom.window.localStorage.getItem('scm-api-base'), null, 'the persisted address is removed');
+  assert.ok(calls.length > 0, 'expected at least one fetch call');
+  for (const c of calls) {
+    assert.ok(!c.headers['Authorization'], 'a stale persisted key must not be sent');
+    assert.equal(c.url.indexOf('http://stale-host'), -1, 'a stale persisted address must not be used');
+  }
   dom.window.close();
 });

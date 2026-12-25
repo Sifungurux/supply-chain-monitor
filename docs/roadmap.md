@@ -141,7 +141,7 @@ reaches **Accepted** — a Deferred item is never a review finding.
 | L-3 | Blast-radius SQL view + endpoint | Phase 3 |
 | M-4 | Notification digest CronJob + issue-shaped webhook payload | Phase 3 |
 | M-5 | Dashboard: sparkline, top-risks panel, failed-scan recovery state | Phase 3 |
-| S-10 | Manual dashboard key override moves to `sessionStorage` | Phase 3 |
+| S-10 | Manual dashboard key override moves to `sessionStorage` | Phase 3 — **done 2026-12-25** (pulled forward by the 2026-12-23 review). The override (key and address) now lives in `sessionStorage`, and anything an older build left in `localStorage` is deleted on load |
 | L-2 | PITR/HA: document the CloudNativePG or WAL-G path only — **not** built by hand (see Declined) | Phase 3 |
 
 ## Declined

@@ -470,21 +470,31 @@
   // script tag) -- rendered at container startup from the
   // scm-monitor-api-auth Secret and scm-dashboard-config ConfigMap, so
   // a fresh browser gets a working API key and (optionally) a fixed
-  // API address with no manual step. localStorage still wins over it
-  // if a person has explicitly typed/saved a different value in the
-  // fields below -- that's a deliberate escape hatch (pointing this
-  // one browser tab at a different environment temporarily), not the
-  // normal path.
+  // API address with no manual step. A value a person has explicitly
+  // typed/saved in the fields below still wins over it -- a deliberate
+  // escape hatch (pointing this one browser tab at a different
+  // environment temporarily), not the normal path.
+  //
+  // sessionStorage, not localStorage (S-10): the override lives as
+  // long as the tab, which is what "temporarily" means. In localStorage
+  // a hand-typed API key outlived the tab indefinitely, on disk, on
+  // whatever shared workstation it was typed into. Anything an older
+  // build left in localStorage is deleted here rather than migrated --
+  // a key that has sat on disk is exactly the thing to stop keeping.
   var injected = window.SCM_CONFIG || {};
+  try {
+    localStorage.removeItem('scm-api-key');
+    localStorage.removeItem('scm-api-base');
+  } catch (e) { /* storage disabled: nothing persisted to remove */ }
 
   var state = {
-    apiBase: localStorage.getItem('scm-api-base') || injected.apiBase || DEFAULT_API_BASE,
+    apiBase: sessionStorage.getItem('scm-api-base') || injected.apiBase || DEFAULT_API_BASE,
     // Every request to monitor-api now requires `Authorization: Bearer
     // <key>` (see internal/api/router.go's withAuth).
     // No injected key any more: the proxy adds Authorization
     // server-side. A manually saved key is still honoured, for a
     // dashboard pointed at an API that is not behind the proxy.
-    apiKey: localStorage.getItem('scm-api-key') || '',
+    apiKey: sessionStorage.getItem('scm-api-key') || '',
     stages: [],
     artifacts: [],
     // stats is GET /api/v1/stats -- the fleet-wide counts behind the
@@ -2188,8 +2198,8 @@
   els.saveApi.addEventListener('click', function () {
     state.apiBase = els.apiBase.value.trim() || DEFAULT_API_BASE;
     state.apiKey = els.apiKey.value.trim();
-    localStorage.setItem('scm-api-base', state.apiBase);
-    localStorage.setItem('scm-api-key', state.apiKey);
+    sessionStorage.setItem('scm-api-base', state.apiBase);
+    sessionStorage.setItem('scm-api-key', state.apiKey);
     loadAll();
   });
   els.refresh.addEventListener('click', loadAll);

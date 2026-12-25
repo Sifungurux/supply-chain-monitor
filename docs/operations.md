@@ -3788,11 +3788,13 @@ git server.
   responses, and assert on the rendered DOM — summary cards, stage
   strip, empty state, a real network-error state, HTML-escaping of
   user-supplied data, the register-form POST, SARIF/other findings
-  rendering, the API key being sent as a Bearer header and persisted on
-  save, a distinguishable message on a 401, `window.SCM_CONFIG`
+  rendering, the API key being sent as a Bearer header and kept for the
+  tab on save, a distinguishable message on a 401, `window.SCM_CONFIG`
   (simulating the render-config initContainer's `env.js`) being picked
-  up automatically, `localStorage` still overriding it when a person
-  has explicitly saved something, the graceful fallback when
+  up automatically, `sessionStorage` still overriding it when a person
+  has explicitly saved something (and a key an older build left in
+  `localStorage` being deleted, never sent), XSS canaries over every
+  data-driven `innerHTML` sink, the graceful fallback when
   `window.SCM_CONFIG` is absent, and (as a standing regression test)
   that the API-base default is derived from `window.location` rather
   than hardcoded. This suite actually runs in CI-like conditions today
