@@ -415,7 +415,7 @@ vulncheck:
 # and a directory scan of the repo root would also drag in
 # cluster/*.template.yaml -- bare manifests that are not what this
 # project deploys.
-TRIVY_IMAGE ?= aquasec/trivy:0.73.0
+TRIVY_IMAGE ?= aquasec/trivy:0.77.0
 trivy-config:
 	docker run --rm -v "$(CURDIR)":/src -w /src $(TRIVY_IMAGE) config charts/supply-chain-monitor \
 		--severity HIGH,CRITICAL --exit-code 1 --ignorefile .trivyignore

@@ -128,9 +128,9 @@ ARG TARGETARCH
 # pinned-tarball-plus-checksum path as everything else here. Note
 # trivy's asset naming differs from the goreleaser convention the other
 # three use: Linux-64bit / Linux-ARM64, not linux_amd64 / linux_arm64.
-ARG TRIVY_VERSION=0.72.0
-ARG TRIVY_SHA256_AMD64=bbb64b9695866ce4a7a8f5c9592002c5961cab378577fa3f8a040df362b9b2ea
-ARG TRIVY_SHA256_ARM64=2ca2c023109c2db6b2b77366b6717291452d4531167377d95c79547f0c8e3467
+ARG TRIVY_VERSION=0.77.0
+ARG TRIVY_SHA256_AMD64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+ARG TRIVY_SHA256_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 
 # oras (github.com/oras-project/oras) fetches file/sbom/sarif artifacts
 # from an OCI registry so their `ref` can be a real registry reference
@@ -172,9 +172,9 @@ ARG UNPACKER_SHA256_ARM64=118d64bfbda824099a61f05101d81717c9f43e0133ff342f751b8e
 
 # github.com/anchore/grype: alternative CVE scanner to trivy, selectable
 # via monitorApi.cveScanner (internal/scanner/grype.go).
-ARG GRYPE_VERSION=0.116.1
-ARG GRYPE_SHA256_AMD64=0122df7b655981abe547ad3d2190d65551dac6a2bfc80b4dc2a989b5d0587458
-ARG GRYPE_SHA256_ARM64=a8d7504a149629324eb5f4ce3dc25dfd211bbfe047e64ee2bf7844b466c3d84d
+ARG GRYPE_VERSION=0.124.0
+ARG GRYPE_SHA256_AMD64=eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe
+ARG GRYPE_SHA256_ARM64=aa47fcf12b17facbb55c7d620ce2eb819e2bc4a2fd3f1b5a67c416532cb5f145
 
 # github.com/sigstore/cosign: signature and SLSA-provenance attestation
 # verification (internal/scanner/sigstore.go), enabled per deployment
