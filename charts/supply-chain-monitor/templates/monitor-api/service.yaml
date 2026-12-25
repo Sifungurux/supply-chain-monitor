@@ -18,5 +18,12 @@ spec:
     - name: http
       port: 8080
       targetPort: 8080
-      nodePort: 30300
-  type: NodePort
+      {{- if eq .Values.monitorApi.service.type "NodePort" }}
+      nodePort: {{ .Values.monitorApi.service.nodePort }}
+      {{- end }}
+  # ClusterIP by DEFAULT, as README always said it was. It was a hardcoded
+  # NodePort, which published the whole API (/metrics included, and
+  # every key-guessing attempt) on every node of the cluster. Reach it
+  # with `make port-forward` or through the Gateway's /api route; set
+  # monitorApi.service.type=NodePort to publish it on purpose.
+  type: {{ .Values.monitorApi.service.type }}

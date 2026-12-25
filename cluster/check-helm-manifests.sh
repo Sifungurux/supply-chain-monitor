@@ -366,6 +366,26 @@ case "$no_ca" in
 	;;
 esac
 
+# == the API Service is what README says it is ==
+#
+# README has long said both Services are ClusterIP; the monitor-api
+# template hardcoded NodePort 30300, publishing the whole API on every
+# node. Pin the default, and that the opt-in still renders its port.
+echo "== monitor-api Service is ClusterIP by default, NodePort only on request =="
+svc_default="$(helm template scm-ci charts/supply-chain-monitor -s templates/monitor-api/service.yaml)"
+case "$svc_default" in
+*"type: ClusterIP"*) ;;
+*) echo "ERROR: monitor-api's Service is not ClusterIP by default (README says it is)." >&2; exit 1 ;;
+esac
+case "$svc_default" in
+*nodePort*) echo "ERROR: the default monitor-api Service renders a nodePort." >&2; exit 1 ;;
+esac
+helm template scm-ci charts/supply-chain-monitor --set monitorApi.service.type=NodePort \
+	-s templates/monitor-api/service.yaml | grep -q "nodePort: 30300" || {
+	echo "ERROR: monitorApi.service.type=NodePort does not render nodePort 30300." >&2
+	exit 1
+}
+
 # == the Gateway can reach a TLS-serving monitor-api ==
 #
 # A Gateway talks PLAINTEXT to a backend unless a BackendTLSPolicy says

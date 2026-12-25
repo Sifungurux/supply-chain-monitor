@@ -1015,6 +1015,13 @@ monitorApi:
   # Set to false to run several unrestricted keys deliberately -- a
   # single-consumer install or a laptop, where scoping is ceremony.
   apiKeyScopesStrict: true
+  # The monitor-api Service. ClusterIP: reach it with `make port-forward`
+  # or the Gateway's /api route. NodePort publishes the API on every
+  # node (nodePort is rendered only for that type). It used to be a
+  # hardcoded NodePort 30300 while README said ClusterIP.
+  service:
+    type: ClusterIP
+    nodePort: 30300
   # Serve the API over TLS inside the cluster, from the same private CA
   # that already issues for the Gateway and the registry.
   #

@@ -14,6 +14,14 @@ Reach the dashboard:
 Reach the API:
 
   kubectl -n {{ .Release.Namespace }} port-forward svc/monitor-api 8080:8080
+{{- if .Values.monitorApi.tls.enabled }}
+  # it serves TLS from the release CA: `make ca-cert`, then
+  # export CURL_CA_BUNDLE=$PWD/scm-ca.crt; curl https://localhost:8080/healthz
+{{- end }}
+{{- if eq .Values.monitorApi.service.type "NodePort" }}
+
+  This install also publishes the API on NodePort {{ .Values.monitorApi.service.nodePort }}, on every node.
+{{- end }}
 
 {{- /*
   Everything below is a WARNING BLOCK. These conditions are all ones the

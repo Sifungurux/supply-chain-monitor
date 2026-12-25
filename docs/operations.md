@@ -205,13 +205,14 @@ make port-forward     # in one terminal
 make test-artifact    # in another — registers a test image artifact
 ```
 
-Or skip port-forwarding:
+Or skip port-forwarding by publishing the API on purpose
+(`monitorApi.service.type=NodePort`; it is ClusterIP by default, so the
+whole API is not on every node unless you ask):
 
 - **colima**: `create-cluster.sh` prints a VM address (from `--network-address`) —
-  `curl --cacert scm-ca.crt --resolve localhost:30300:<vm-address> https://localhost:30300/healthz`,
-  dashboard at `http://<vm-address>:30301`.
+  `curl --cacert scm-ca.crt --resolve localhost:30300:<vm-address> https://localhost:30300/healthz`.
 - **podman**: k3d's config maps the NodePorts straight to localhost —
-  `curl --cacert scm-ca.crt https://localhost:30300/healthz`, dashboard at `http://localhost:30301`.
+  `curl --cacert scm-ca.crt https://localhost:30300/healthz`.
 
 (`make ca-cert` writes `scm-ca.crt`; see [In-cluster TLS for the
 API](#in-cluster-tls-for-the-api). With `monitorApi.tls.enabled=false`
@@ -219,37 +220,20 @@ it is plain `http://`.)
 
 ## Dashboard
 
-`http://<vm-address-or-localhost>:30301` — a static page (nginx + a
-ConfigMap, no build step, no framework) that talks to `monitor-api`
-directly from the browser: an artifact table (ref, type, status,
-pipeline stage, CVE/malware counts), a pipeline-stage strip showing how
-many artifacts are at each stage, a form to register new artifacts, and
-a per-row "Details" expando with stage history and full finding lists.
-It polls the API every 10s and has a "Scan" button per row.
+`kubectl -n supply-chain-monitor port-forward svc/scm-dashboard 8081:80`
+then `http://localhost:8081`, or through the Gateway. It is a static page
+(nginx + a ConfigMap, no build step, no framework): an artifact table
+(ref, type, status, pipeline stage, CVE/malware counts), a
+pipeline-stage strip, a form to register new artifacts, and a per-row
+"Details" expando with stage history and full finding lists. It polls
+every 10s and has a "Scan" button per row (with `dashboard.allowWrites`).
 
-The API address it talks to defaults to the same host the dashboard
-itself was loaded from, on port 30300 (the API's NodePort) — so it
-self-adapts whether you opened the dashboard via `localhost` (podman)
-or a Colima VM address, with no manual step. It's still editable (and
-remembered) in the page if you need a different address, e.g. a
-non-default NodePort.
-
-*(Earlier versions of this dashboard hardcoded `http://localhost:30300`
-as the default, which silently broke on the colima runtime — NodePorts
-there are never reachable via `localhost` at all. If artifacts aren't
-showing up and the status line at the top reads "Couldn't reach...",
-that's almost certainly a stale default; the fix above self-corrects,
-but double check the API field if you're on an old build.)*
-
-This only works because `monitor-api` sends permissive CORS headers
-(`Access-Control-Allow-Origin: *`) so the browser can call it from a
-different origin/port. Every request still needs the API key (see
-Authentication below), but you shouldn't need to paste one in
-yourself — a fresh `make deploy` pre-configures the dashboard with a
-working key automatically (see "Auto-configured API address/key"
-below). The "API"/"Key" fields are still there and still editable (and
-remembered in `localStorage`) for pointing this one browser tab
-somewhere else temporarily.
+It calls the API on its **own origin**, at `/dash-api/`. The dashboard's
+nginx proxies that to monitor-api server-side, verifies monitor-api's
+certificate, and attaches the dashboard's API key itself, so the browser
+never holds a key and no CORS is involved. That is also why the API
+Service can stay ClusterIP. The "API"/"Key" fields in the page exist
+only for pointing one tab at an API elsewhere, with a key of its own.
 
 To edit the dashboard: change `dashboard/index.html`, copy it into the
 dashboard chart (Helm's `.Files.Get` can only read files inside the
@@ -383,9 +367,9 @@ someone typed the wrong scheme. 308 rather than 301 deliberately: 308
 requires the method and body to be preserved, while 301 lets a client
 turn a POST into a GET and silently drop the body of a write.
 
-This only affects traffic through the **Gateway**, which routes to the
-dashboard. `monitor-api`'s NodePort (30300) and the dashboard's (30301)
-are direct and unaffected.
+This only affects traffic through the **Gateway**. monitor-api's and the
+dashboard's NodePorts (30300/30301, when published; both are ClusterIP
+by default) are direct and unaffected.
 
 **`redirectPort` is the port a client dials (30443), not
 `listenerPort` (8443).** They mean opposite things: a listener names
@@ -415,9 +399,10 @@ in. Terminating TLS in front of the dashboard alone encrypted its HTML
 and left the token in cleartext, which was the whole thing TLS was
 added to fix.
 
-`monitor-api`'s direct NodePort (30300) still works. Since monitor-api
-serves TLS by default (next section) it speaks **HTTPS** there, from the
-release's private CA. It is an additional path in, not a replacement.
+`monitor-api`'s own NodePort (30300) exists only with
+`monitorApi.service.type=NodePort`; the default is ClusterIP. Where it is
+published it speaks **HTTPS** (next section) from the release's private
+CA, as an additional path in, not a replacement.
 
 ### In-cluster TLS for the API
 
@@ -2099,7 +2084,7 @@ Check what you are about to gate before turning it on:
 
 ```bash
 curl -s -H "Authorization: Bearer $SCM_API_KEY" \
-  "https://localhost:30300/api/v1/artifacts?limit=500" \
+  "https://localhost:8080/api/v1/artifacts?limit=500" \
   | jq -r '.artifacts[] | select(.type=="image") | .provenance // "(never checked)"' \
   | sort | uniq -c | sort -rn
 ```
@@ -2124,7 +2109,7 @@ or `refPrefixes` having been narrowed — not anything about the artifacts.
 
 ```bash
 curl -s -H "Authorization: Bearer $SCM_API_KEY" \
-  https://localhost:30300/api/v1/artifacts/$ARTIFACT_ID/policy
+  https://localhost:8080/api/v1/artifacts/$ARTIFACT_ID/policy
 ```
 
 ```json
@@ -2144,7 +2129,7 @@ As a build step that fails on a violation and prints why:
 
 ```bash
 policy=$(curl -sf -H "Authorization: Bearer $SCM_API_KEY" \
-  "https://localhost:30300/api/v1/artifacts/$ARTIFACT_ID/policy") || {
+  "https://localhost:8080/api/v1/artifacts/$ARTIFACT_ID/policy") || {
     echo "could not reach the policy endpoint" >&2; exit 2; }
 
 if [ "$(printf '%s' "$policy" | jq -r .pass)" != "true" ]; then
