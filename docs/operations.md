@@ -2900,6 +2900,43 @@ full story. `GRYPE_REGISTRY_INSECURE_USE_HTTP` is set only when
 `FETCH_PLAIN_HTTP` is on, so it switches off automatically with
 `registry.tls.enabled`.
 
+### When a scanner is OOM-killed
+
+Image content drives scanner memory, so a heavy image can push one
+scanner Job past `monitorApi.scanJobResources.memoryLimit`. With
+`cveScanner: "both"` the other scanner still succeeds, so the
+artifact stays `scanned`. It does **not** read as a clean scan:
+
+- the kill is recorded in `last_scan_errors` as *"Scanner was
+  OOM-killed -- findings from it are incomplete"*. monitor-api reads
+  the pod's `terminated.reason` and trusts only `OOMKilled`, never a
+  bare exit code 137, because a Job killed by its deadline also exits
+  137;
+- that scanner's buckets are blocked from fix-detection for the round,
+  so nothing it would have re-reported is marked fixed;
+- if *every* scanner was killed, the artifact is `failed` with
+  `last_scan_failure_reason: scan_oom_killed` (dashboard badge
+  "OOM-Killed").
+
+Raise the limit, then rescan what was affected.
+
+**Artifacts scanned before the #223 memory fix (2026-09-21)** were
+killed without being named: they hold only the generic "crashed"
+error, or nothing at all. The status cannot tell you which ones those
+are, so rescan everything whose last full scan predates the fix:
+
+```bash
+make port-forward   # in another terminal
+SCM_API=http://localhost:8080 API_KEY=<key with read+scan> DRY_RUN=1 make rescan-before   # list only
+SCM_API=http://localhost:8080 API_KEY=<key with read+scan> make rescan-before
+```
+
+`BEFORE=<RFC3339>` moves the cutoff. The script waits out every
+`429 + Retry-After`, so it never runs ahead of `SCAN_CONCURRENCY`.
+The nightly SBOM re-evaluation does not count as a scan here, because
+it never updates `last_scan_at` and cannot recover what an image-mode
+scan missed.
+
 ### Running monitor-api outside a Kubernetes pod
 
 Isolating the unpack+scan step (above) means `monitor-api` now needs a

@@ -37,6 +37,12 @@ rather than silently:
 - Any artifact scanned while trivy was being OOM-killed is recorded `scanned`
   with **half its CVE coverage** and no failure reason (see #223). Those need a
   rescan; the status cannot tell you which they are.
+  **Mechanism closed, fleet rescan still open (2026-12-25):** an OOM-killed
+  scanner Job is now read from the kubelet's `terminated.reason` and recorded
+  as `scan_oom_killed` in `last_scan_errors`, with that scanner's buckets
+  blocked from fix-detection, so it can no longer pass silently.
+  `make rescan-before` re-queues every artifact last scanned before the fix.
+  **It has not been run against the rack**, and that is an ops step, not code.
 
 **Phase 1 is complete** (closed 2026-11-23), with one item carried
 rather than finished:

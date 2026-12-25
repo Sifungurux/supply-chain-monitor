@@ -95,7 +95,7 @@ ifeq ($(SCM_RUNTIME),podman)
 export DOCKER_HOST := $(shell (podman system connection ls --format json | jq -r '.[] | select(.Default==true) | .URI') 2>/dev/null)
 endif
 
-.PHONY: cluster-up cluster-down cluster-destroy flux-install git-auth git-test chart-secrets check-live-secrets backup-key remirror gateway-api-install build test-image vulncheck trivy-config deploy undeploy port-forward logs scan-jobs test-artifact test test-api test-postgres test-dashboard test-swagger-docs check-dashboard-configmap check-alert-rules check-duplicate-keys check-k8s-manifests check-go-image-pin helm-lint helm-template test-backup-scripts db-shell lock-deps db-backup db-restore db-backups-list load-test-clamav
+.PHONY: cluster-up cluster-down cluster-destroy flux-install git-auth git-test chart-secrets check-live-secrets backup-key remirror rescan-before gateway-api-install build test-image vulncheck trivy-config deploy undeploy port-forward logs scan-jobs test-artifact test test-api test-postgres test-dashboard test-swagger-docs check-dashboard-configmap check-alert-rules check-duplicate-keys check-k8s-manifests check-go-image-pin helm-lint helm-template test-backup-scripts db-shell lock-deps db-backup db-restore db-backups-list load-test-clamav
 
 cluster-up:
 	SCM_RUNTIME=$(SCM_RUNTIME) ./cluster/create-cluster.sh
@@ -132,6 +132,13 @@ git-auth:
 
 git-test:
 	./cluster/test-git-connection.sh
+
+# Re-queues a full scan for every artifact last scanned before BEFORE
+# (default: the #223 scan-Job memory fix). The Phase 0 OOM-window
+# rescan -- see docs/operations.md, "When a scanner is OOM-killed".
+# Needs SCM_API and API_KEY; DRY_RUN=1 lists without scanning.
+rescan-before:
+	./cluster/rescan-before.sh
 
 # Re-populates the in-cluster registry from each artifact's source_ref.
 # PART OF DISASTER RECOVERY, not an optional extra: the database and the

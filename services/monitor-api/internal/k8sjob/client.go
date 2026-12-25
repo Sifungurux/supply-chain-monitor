@@ -175,7 +175,59 @@ type podListResponse struct {
 		Metadata struct {
 			Name string `json:"name"`
 		} `json:"metadata"`
+		Status struct {
+			ContainerStatuses []struct {
+				State struct {
+					Terminated *struct {
+						Reason string `json:"reason"`
+					} `json:"terminated"`
+				} `json:"state"`
+			} `json:"containerStatuses"`
+		} `json:"status"`
 	} `json:"items"`
+}
+
+// JobOOMKilled reports whether any container of any pod the named Job
+// created terminated with reason OOMKilled -- the kubelet's own verdict,
+// read from the pod status we can already list (FindPodForJob's RBAC).
+//
+// Only the reason is trusted, never exit code 137 on its own: 137 is
+// any SIGKILL, including the one activeDeadlineSeconds sends to a Job
+// that simply ran too long, and calling a timeout an OOM would send an
+// operator to raise the wrong limit.
+func (c *Client) JobOOMKilled(ctx context.Context, jobName string) (bool, error) {
+	list, err := c.listJobPods(ctx, jobName)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range list.Items {
+		for _, cs := range p.Status.ContainerStatuses {
+			if t := cs.State.Terminated; t != nil && t.Reason == "OOMKilled" {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (c *Client) listJobPods(ctx context.Context, jobName string) (*podListResponse, error) {
+	q := url.Values{}
+	q.Set("labelSelector", "job-name="+jobName)
+	path := fmt.Sprintf("/api/v1/namespaces/%s/pods?%s", c.namespace, q.Encode())
+
+	resp, err := c.doRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list pods for job %q: %w", jobName, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("list pods for job %q: unexpected status %d: %s", jobName, resp.StatusCode, readBodySnippet(resp))
+	}
+	var list podListResponse
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		return nil, fmt.Errorf("decode pod list: %w", err)
+	}
+	return &list, nil
 }
 
 // FindPodForJob looks up the pod Kubernetes created for jobName, via
@@ -184,21 +236,9 @@ type podListResponse struct {
 // the Job controller has reacted) -- callers should retry rather than
 // treat this as fatal.
 func (c *Client) FindPodForJob(ctx context.Context, jobName string) (string, error) {
-	q := url.Values{}
-	q.Set("labelSelector", "job-name="+jobName)
-	path := fmt.Sprintf("/api/v1/namespaces/%s/pods?%s", c.namespace, q.Encode())
-
-	resp, err := c.doRequest(ctx, http.MethodGet, path, nil)
+	list, err := c.listJobPods(ctx, jobName)
 	if err != nil {
-		return "", fmt.Errorf("list pods for job %q: %w", jobName, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("list pods for job %q: unexpected status %d: %s", jobName, resp.StatusCode, readBodySnippet(resp))
-	}
-	var list podListResponse
-	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
-		return "", fmt.Errorf("decode pod list: %w", err)
+		return "", err
 	}
 	if len(list.Items) == 0 {
 		return "", fmt.Errorf("no pod found yet for job %q", jobName)

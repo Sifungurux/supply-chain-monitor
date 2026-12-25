@@ -65,6 +65,13 @@ var classifiers = []struct {
 		message: "Scan timed out",
 	},
 	{
+		// Ahead of scan_crashed: this is the kubelet's confirmed
+		// verdict (jobwait.go reads terminated.reason), not a guess.
+		match:   func(s string) bool { return strings.Contains(s, "was OOM-killed") },
+		reason:  "scan_oom_killed",
+		message: "Scanner was OOM-killed -- findings from it are incomplete; raise monitorApi.scanJobResources.memoryLimit",
+	},
+	{
 		match:   func(s string) bool { return strings.Contains(s, "crashed or was killed before producing a result") },
 		reason:  "scan_crashed",
 		message: "Scan crashed or was killed before completing (likely out of memory)",

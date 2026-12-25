@@ -127,6 +127,39 @@ func TestClient_FindPodForJob(t *testing.T) {
 	})
 }
 
+// OOMKilled must come from the kubelet's terminated.reason. A 137 exit
+// with any other reason (here a deadline kill) is NOT an OOM: calling a
+// timeout an OOM would send an operator to raise the wrong limit.
+func TestClient_JobOOMKilled(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       bool
+	}{
+		{"oom killed", `{"items":[{"metadata":{"name":"p"},"status":{"containerStatuses":[{"state":{"terminated":{"reason":"OOMKilled","exitCode":137}}}]}}]}`, true},
+		{"sigkill from a deadline is not oom", `{"items":[{"metadata":{"name":"p"},"status":{"containerStatuses":[{"state":{"terminated":{"reason":"Error","exitCode":137}}}]}}]}`, false},
+		{"still running", `{"items":[{"metadata":{"name":"p"},"status":{"containerStatuses":[{"state":{"running":{}}}]}}]}`, false},
+		{"no pods", `{"items":[]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.URL.Query().Get("labelSelector"); got != "job-name=scm-scan-1" {
+					t.Errorf("labelSelector = %q", got)
+				}
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+			c := newTestClient(srv.Client(), srv.URL, "test-ns", "test-token")
+			got, err := c.JobOOMKilled(context.Background(), "scm-scan-1")
+			if err != nil {
+				t.Fatalf("JobOOMKilled: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("JobOOMKilled = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestClient_PodLogs(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/namespaces/test-ns/pods/scm-scan-1-abcde/log" {

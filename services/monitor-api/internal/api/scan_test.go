@@ -499,6 +499,43 @@ func TestScanArtifact_PartialFailureDoesNotMarkFindingsFixed(t *testing.T) {
 	}
 }
 
+// SEC-2 / H-carry-1, end to end through scanArtifact: with two CVE
+// scanners, one OOM-killed while the other succeeds, the artifact is
+// still "scanned" -- but the kill is named in LastScanErrors, and a CVE
+// only the dead scanner would have re-reported is NOT marked fixed.
+func TestScanArtifact_OOMKilledScannerIsRecordedAndBlocksFixDetection(t *testing.T) {
+	trivy := &sequenceScanner{
+		bucket: "cve",
+		results: [][]artifact.Finding{
+			{{ID: "CVE-2024-1", Severity: "high", Source: "trivy"}},
+			{},
+		},
+	}
+	grype := &sequenceScanner{
+		bucket: "cve",
+		results: [][]artifact.Finding{
+			{{ID: "CVE-2024-1", Severity: "high", Source: "grype"}},
+			{},
+		},
+		errs: []error{nil, errors.New(`grype scan job for "alpine:3.19": grype scan job was OOM-killed (container memory limit reached) -- findings incomplete`)},
+	}
+	h, store := newTestRouter(scanner.Registry{artifact.TypeImage: {trivy, grype}})
+	created := mustCreate(t, store, "alpine:3.19", artifact.TypeImage)
+
+	scanAndWait(t, h, store, created.ID)
+	_, scanned := scanAndWait(t, h, store, created.ID)
+	got := *scanned
+	if got.Status != artifact.StatusScanned {
+		t.Fatalf("status = %q, want scanned (one CVE scanner still ran)", got.Status)
+	}
+	if len(got.LastScanErrors) != 1 || !strings.Contains(got.LastScanErrors[0], "OOM-killed") {
+		t.Fatalf("LastScanErrors = %v, want the OOM kill named", got.LastScanErrors)
+	}
+	if len(got.CVEFindings) != 1 || got.CVEFindings[0].Status != artifact.FindingStatusOpen {
+		t.Fatalf("CVEFindings = %+v, want CVE-2024-1 still open: the OOM-killed scanner never re-checked it", got.CVEFindings)
+	}
+}
+
 // TestScanArtifact_FailureOnlyBlocksItsOwnBucket is the fix-detection
 // precision improvement over TestScanArtifact_PartialFailureDoesNotMarkFindingsFixed
 // just above: that test's doubles don't declare a bucket, so a failure
