@@ -68,7 +68,7 @@ await() {
 	# Waits for EITHER outcome. `kubectl wait --for=condition=complete`
 	# is one-sided and would sit here for the full timeout on exactly
 	# the runs that matter -- the ones where the credential still works.
-	while [ "$waited" -lt 120 ]; do
+	while [ "$waited" -lt 240 ]; do
 		succeeded=$("${KUBECTL[@]}" -n "$NAMESPACE" get job "$job" \
 			-o jsonpath='{.status.succeeded}' 2>/dev/null || true)
 		failed=$("${KUBECTL[@]}" -n "$NAMESPACE" get job "$job" \

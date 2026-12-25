@@ -32,7 +32,8 @@ and answers one question your CI job cannot: *is this still true today?*
 > Secret. Confirm it took with `make check-live-secrets`, which presents
 > the leaked credentials to a live cluster and requires both to be
 > refused — run it against every cluster that has ever had this chart
-> installed. Details: [docs/operations.md § Bringing your own
+> installed. It has been verified to catch a planted leaked password and
+> key (see the rehearsal in the operations guide). Details: [docs/operations.md § Bringing your own
 > secrets](docs/operations.md#bringing-your-own-secrets).
 
 ---

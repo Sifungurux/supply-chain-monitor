@@ -715,6 +715,17 @@ make check-live-secrets CONTEXT=other-cluster    # any other
 Run it against **every cluster that has ever had this chart installed** —
 a credential is only rotated where it was actually rotated.
 
+**It has been watched to fail** (2026-12-25, on the k3d dev cluster).
+`ALTER ROLE monitor_api PASSWORD 'changeme123'` plus the leaked key added
+to `monitorApi.apiKeys` turned it into `FAIL` on both checks (exit 1).
+Reverting both returned it to `PASS`. To rehearse it yourself, do the same
+on a throwaway cluster, then put the real password back with the
+`ALTER ROLE` step that `cluster/chart-secrets.sh` prints. Exit codes:
+`0` pass, `1` a leaked credential works, `2` inconclusive. Treat `2` as a
+failure, not a pass. Each check retries connection-level failures for a
+few seconds, because a fresh pod is rejected until the CNI programs its
+NetworkPolicy, but it never retries an authentication verdict.
+
 This exists because rotating is not the same as having rotated, and
 Postgres has a failure mode that makes the difference invisible. It reads
 `POSTGRES_PASSWORD` only on initdb against an empty volume, so updating

@@ -19,7 +19,7 @@ Work in the current phase, tracked to completion. Items graduate here from
 | H-1 | Scope split (`scan` vs `results:write`) + default-closed enforcement | 0 | done — also added `stage:write`, so a CI key never needs `admin` | #220 |
 | S-1 | Dashboard proxy: no master-key fallback, GET-only, ClusterIP, read-only scope | 0 | done | #221 |
 | S-4 | No master-key fallback in image scan Jobs; `token_mint_failed` + alert | 0 | done — refusal shipped earlier (#212/#213); the counter and alert followed | #217 |
-| S-2 | `make check-live-secrets` against every cluster that ever ran the chart | 0 | done — **not yet exercised against a live cluster** | #218 |
+| S-2 | `make check-live-secrets` against every cluster that ever ran the chart | 0 | done — exercised live 2026-12-25 on the k3d dev cluster: PASS, then FAIL on both planted credentials, then PASS after revert. **The rack has not been checked.** | #218 |
 | S-7 | Tekton examples use a scoped `ci` key | 0 | done — `register\|scan\|read\|stage:write`, no `admin` | #222 |
 | L-1 | Split `postgres_store.go` by concern, before H-2 | 0 | done — 2,350 lines into six files, no behaviour change | #219 |
 | H-3 | Provenance verification on; bundle support; dogfooded in CI; `require_provenance` | 1 | done — see below; "bundle support" landed as a scanner change, not the upload endpoint it was scoped as | #232, #234 |
@@ -34,6 +34,14 @@ rather than silently:
 - `make check-live-secrets` (S-2) has **never been run against a live cluster**.
   It is only a check once someone has watched it fail — set a throwaway role's
   password to the leaked value, confirm it reports the failure, revert.
+  **Done on the dev cluster (2026-12-25)**, and it needed a fix to work at all.
+  The first live run came back INCONCLUSIVE, because the check pod connects
+  before the CNI has programmed its IP into the Postgres NetworkPolicy, and
+  that rejection reads as "Connection refused". Both checks now retry
+  connection-level failures, never auth verdicts. Then `monitor_api`'s password
+  was set to the leaked value and a leaked API key was planted: both were
+  reported FAIL (exit 1), and the check went back to PASS after the revert.
+  **Still open: run it against the rack.**
 - Any artifact scanned while trivy was being OOM-killed is recorded `scanned`
   with **half its CVE coverage** and no failure reason (see #223). Those need a
   rescan; the status cannot tell you which they are.
