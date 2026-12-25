@@ -592,13 +592,12 @@ Before S-6 the throttle took the first value. Envoy (the rack's gateway)
 passes a client's own `X-Forwarded-For` through and appends to it, so a
 client could pick its own bucket per request even through a trusted
 proxy. An **empty setting now trusts no proxy** (it used to trust every
-peer). The chart never leaves it empty: it inherits the node CIDRs.
-
-**Be clear-eyed about the default.** It inherits
-`networkPolicy.nodeCIDRs` (RFC1918), which covers every in-cluster pod
-— not just the ingress controller. That stops forgery from outside the
-cluster; it does **not** stop a compromised pod inside it. Narrow the
-value to the ingress controller's actual pod CIDR to close that.
+peer), and the chart's default **is** empty (it used to inherit the
+node CIDRs, all of RFC1918, which made every LAN client a "proxy").
+Keying every Gateway caller on the gateway pod is cheap here, because
+the throttle only ever sees failed authentications: a valid key is
+never throttled. Set `monitorApi.trustedProxyCIDRs` to the gateway's own
+pod range only if you want per-client buckets behind it.
 
 **It is still a speed bump, not a security boundary.** What protects
 the API is that keys are 32 bytes of entropy compared in constant time;

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -244,11 +245,24 @@ func TestClientAddress(t *testing.T) {
 			why:   "a proxy writes addresses; anything else was client-supplied, so share a bucket",
 		},
 		{
-			name:  "trusted peer, every hop trusted: in-cluster caller",
+			name:  "trusted peer, every hop trusted: the rightmost, not the left end",
 			cidrs: proxyCIDR,
 			peer:  "10.42.0.7:54321",
-			xff:   "10.42.0.9",
+			xff:   "10.42.0.99, 10.42.0.9",
 			want:  "10.42.0.9",
+			why:   "the direct peer wrote the rightmost hop; further left is only as honest as the hops before it",
+		},
+		{
+			// N-4: a LAN client outside the proxy range forging a public
+			// address to its left must still key on itself, whatever it
+			// forges -- which only holds when the trusted range is the
+			// proxy's, not all of RFC1918.
+			name:  "narrow proxy range: LAN client forging a public hop keys on itself",
+			cidrs: proxyCIDR,
+			peer:  "10.42.0.7:54321",
+			xff:   "203.0.113.77, 192.168.150.20",
+			want:  "192.168.150.20",
+			why:   "192.168.150.20 is not a proxy, so it is the client; the forged 203.0.113.77 is ignored",
 		},
 		{
 			name:  "trusted peer, blank XFF falls back to socket",
@@ -290,6 +304,25 @@ func TestClientAddress(t *testing.T) {
 				t.Errorf("ClientAddress = %q, want %q\n  %s", got, tc.want, tc.why)
 			}
 		})
+	}
+}
+
+// N-4: a proxy that adds its own X-Forwarded-For LINE (rather than
+// appending to the client's) must not leave the client-written first
+// line in charge of the bucket.
+func TestClientAddress_JoinsMultipleHeaderLines(t *testing.T) {
+	trusted, err := ParseTrustedProxies("10.42.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts", nil)
+		r.RemoteAddr = "10.42.0.7:54321"
+		r.Header.Add("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", i)) // client-forged line
+		r.Header.Add("X-Forwarded-For", "203.0.113.9")                   // proxy-written line
+		if got := ClientAddress(r, trusted); got != "203.0.113.9" {
+			t.Fatalf("forged line %d: ClientAddress = %q, want the proxy-written 203.0.113.9", i, got)
+		}
 	}
 }
 

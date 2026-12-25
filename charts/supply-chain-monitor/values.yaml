@@ -1067,44 +1067,24 @@ monitorApi:
   # (TRUSTED_PROXY_CIDRS).
   #
   # The throttle has to identify a caller to bucket them. X-Forwarded-For
-  # is written by whoever connects, so honouring it from ANY peer lets a
-  # client rotate the header and get a fresh allowance per request --
-  # throttling nobody. Ignoring it entirely is worse in the other
-  # direction: every request through the Gateway arrives with Traefik's
-  # pod IP, all callers share one bucket, and a single attacker locks out
-  # everyone behind the ingress. So the header is believed only when the
-  # direct socket peer is a proxy this deployment put there.
+  # is written by whoever connects, so it is believed only when the
+  # direct socket peer is inside one of these CIDRs, and then read from
+  # the RIGHT: the client is the rightmost hop that is not itself a
+  # trusted proxy.
   #
-  # EMPTY INHERITS networkPolicy.nodeCIDRs below, rather than repeating
-  # those ranges here -- one place to widen or narrow the cluster's
-  # trusted address space.
+  # EMPTY (the default, since 2026-12-25): no proxy is trusted and the
+  # throttle keys on the socket peer. Behind the Gateway every external
+  # caller then shares the gateway pod's bucket, and that is cheap: the
+  # throttle only ever sees FAILED authentications (a valid key is never
+  # throttled), so the worst a key-guesser can do is make other
+  # key-guessers wait.
   #
-  # The header is read from the RIGHT (S-6): each trusted proxy appends
-  # the address it saw, so the client is the rightmost hop that is not
-  # itself trusted, and whatever the client put at the left end is
-  # ignored. (Before S-6 the FIRST value was used, which an appending
-  # proxy such as Envoy passes straight through from the client.)
-  #
-  # Be clear-eyed about what that default trusts: nodeCIDRs is RFC1918,
-  # which covers every in-cluster pod, not just the ingress controller.
-  # It stops forgery from OUTSIDE the cluster, through a proxy or not; it
-  # does not stop a compromised pod inside it from forging the header.
-  # Narrow this to the gateway's actual pod CIDR (e.g. ["10.42.0.0/16"],
-  # or the single /32 of the gateway pod) to close that. The chart cannot
-  # know that range, which is why the default is the node CIDRs.
-  # Cross-origin callers allowed to use this API from a browser
-  # (CORS_ALLOWED_ORIGINS). Empty = same-origin only: no
-  # Access-Control-Allow-Origin header is sent at all, which is what
-  # actually makes a browser refuse.
-  #
-  # The dashboard needs NO entry here: it calls /dash-api on its own
-  # origin and its nginx proxies server-side. This list is only for
-  # other browser apps you deliberately want to call the API directly,
-  # and each needs its own key.
-  #
-  # Was "*", which meant any page a cluster-adjacent user visited could
-  # call this API with a key obtained elsewhere.
-  corsAllowedOrigins: []
+  # It used to inherit networkPolicy.nodeCIDRs, i.e. all of RFC1918.
+  # That made every LAN client a trusted "proxy" (a homelab LAN is
+  # RFC1918 too), able to forge the hop to its left and pick its own
+  # bucket. Set this ONLY to your gateway's pod CIDR or address (e.g.
+  # ["10.42.0.0/16"] or the gateway pod's /32) if you want per-client
+  # buckets behind it.
   trustedProxyCIDRs: []
   # When true, this chart does NOT render
   # templates/monitor-api/auth-secret.yaml at all -- you're expected to

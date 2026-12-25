@@ -254,8 +254,11 @@ func ClientAddress(r *http.Request, trusted TrustedProxies) string {
 		return host
 	}
 
-	hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-	client := host
+	// Every header LINE, joined: a proxy that adds its own
+	// X-Forwarded-For line rather than appending to the client's would
+	// otherwise leave Get() reading only the client-written first line.
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	rightmost := ""
 	for i := len(hops) - 1; i >= 0; i-- {
 		hop := strings.TrimSpace(hops[i])
 		if hop == "" {
@@ -266,12 +269,18 @@ func ClientAddress(r *http.Request, trusted TrustedProxies) string {
 			// Not an address a proxy would have written: client-supplied.
 			return host
 		}
-		client = hop
+		if rightmost == "" {
+			rightmost = hop
+		}
 		if !trusted.Trusts(ip) {
-			return client
+			return hop
 		}
 	}
-	// Every hop was a trusted address: an in-cluster caller, keyed on
-	// the left-most hop the proxies vouched for.
-	return client
+	// Every hop was a trusted address. Use the one the DIRECT peer
+	// wrote (rightmost), never the left end: further left is only as
+	// honest as the least careful hop before it.
+	if rightmost != "" {
+		return rightmost
+	}
+	return host
 }
