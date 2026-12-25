@@ -936,7 +936,9 @@ monitorApi:
   #                    (scan RESULTS arriving by another route -- making
   #                    those admin would hand every CI scanner full
   #                    authority, which is worse than no scopes)
-  #   documents:write  uploading SBOM/SARIF documents
+  #   documents:write  uploading SBOM/SARIF documents; an SBOM also
+  #                    needs results:write, because the nightly
+  #                    re-evaluation resolves findings against it
   #   admin            implies all of the above, and is required on its
   #                    own for DELETE and for changing stage/maintainer
   #

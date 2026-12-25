@@ -436,3 +436,25 @@ func TestScopes_UnscopedNamesEveryHole(t *testing.T) {
 		t.Errorf("unenforced scopes reported %v, want none", got)
 	}
 }
+
+// Review follow-up to H-new-3: the sbom sweep resolves findings against
+// the stored SBOM, so replacing it needs results:write as well as
+// documents:write. SARIF uploads, which resolve nothing, do not.
+func TestScopes_SBOMUploadNeedsResultsWrite(t *testing.T) {
+	const docsKey, docsResKey = "docswriterkey1234567890", "docsresultskey1234567890"
+	h, store := newScopedRouter(t, scopedKeys+";docs:"+docsKey+";docsres:"+docsResKey,
+		"docs=documents:write;docsres=documents:write|results:write")
+	a := mustCreate(t, store, "alpine:3.19", artifact.TypeImage)
+	sbom := `{"bomFormat":"CycloneDX","specVersion":"1.5","components":[]}`
+	path := "/api/v1/artifacts/" + a.ID + "/documents/"
+
+	if got := callWithKey(t, h, http.MethodPost, path+"sbom", docsKey, sbom); got != http.StatusForbidden {
+		t.Errorf("SBOM upload with documents:write only = %d, want 403", got)
+	}
+	if got := callWithKey(t, h, http.MethodPost, path+"sarif", docsKey, `{"version":"2.1.0","runs":[]}`); got != http.StatusOK {
+		t.Errorf("SARIF upload with documents:write = %d, want 200", got)
+	}
+	if got := callWithKey(t, h, http.MethodPost, path+"sbom", docsResKey, sbom); got != http.StatusOK {
+		t.Errorf("SBOM upload with documents:write + results:write = %d, want 200", got)
+	}
+}

@@ -680,7 +680,7 @@ trail — read volume belongs in `/metrics`, where it already is.
 | `scan` | `POST /artifacts/{id}/scan` — asking for a scan, nothing else |
 | `results:write` | submitting results: findings, per-artifact VEX, fleet VEX |
 | `stage:write` | `POST /artifacts/{id}/stage` |
-| `documents:write` | uploading SBOM/SARIF documents |
+| `documents:write` | uploading SBOM/SARIF documents. Replacing an **SBOM** also needs `results:write`: the nightly re-evaluation resolves findings against the stored SBOM, so swapping it is a results-affecting act. Scan-worker uploads use a per-Job token and are unaffected |
 | `admin` | implies every scope; required alone for delete, maintainer and risk acceptance |
 
 A denial is **403, not 401** — the credential is valid and identified,
