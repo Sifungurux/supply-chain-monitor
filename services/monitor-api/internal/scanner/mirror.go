@@ -156,7 +156,7 @@ func mirrorRepoPath(repo string) string {
 //
 // A ref carrying BOTH ("nginx:1.2@sha256:ab...") is split on the "@",
 // so the tag stays in the repo half and is sanitized into the
-// destination path ("mirror/docker.io/library/nginx-1.2:sha256-ab...").
+// destination path ("mirror/docker.io/library/nginx-1.2:digest-sha256-ab...").
 // Deliberate: the digest is the identity, the tag is decoration, and
 // keeping the decoration in the path costs nothing and reads better
 // than dropping it.
@@ -174,16 +174,27 @@ func splitRefTag(ref string) (repo, tag, digest string) {
 }
 
 // digestTag names the destination tag for a source ref that was pinned
-// by digest and so has no tag of its own. Borrows cosign's own
-// "sha256:ab..." -> "sha256-ab..." convention rather than inventing a
-// second one.
+// by digest and so has no tag of its own: "sha256:ab..." ->
+// "digest-sha256-ab...".
+//
+// NOT the bare "sha256-ab..." it used to be. That is, byte for byte, the
+// OCI referrers TAG SCHEMA name: a registry without the Referrers API
+// (scm-registry is one) stores an image's referrers index under the tag
+// "<alg>-<hex>" of its digest. Naming the copy itself that tag meant the
+// image index and the referrers index fought over one tag, the image
+// won, and every digest-pinned mirror silently lost the attestations
+// `--include-referrers` had just copied (measured 2026-12-25: upstream
+// carries the SLSA provenance bundle, the mirror had none).
 //
 // The destination gets a tag either way, deliberately: an untagged
 // manifest is a garbage-collection candidate in a registry with
 // REGISTRY_STORAGE_DELETE_ENABLED (this one), so a copy pushed by digest
 // alone is a copy that can quietly disappear.
 func digestTag(digest string) string {
-	return strings.ReplaceAll(digest, ":", "-")
+	if digest == "" {
+		return ""
+	}
+	return "digest-" + strings.ReplaceAll(digest, ":", "-")
 }
 
 // MirrorRef computes where ref will be mirrored to, with no I/O. Split
