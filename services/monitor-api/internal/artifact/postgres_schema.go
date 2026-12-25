@@ -105,6 +105,10 @@ var schemaStatements = []string{
 			ALTER TABLE artifacts ADD COLUMN last_scan_incomplete BOOLEAN NOT NULL DEFAULT false;
 			UPDATE artifacts SET last_scan_incomplete = true WHERE last_scan_error_at >= last_scan_at;
 		END IF;
+	-- migrate() takes no lock: a second replica that passed the check
+	-- waits on the first's ALTER, then finds the column (and the
+	-- backfill) already committed.
+	EXCEPTION WHEN duplicate_column THEN NULL;
 	END $$`,
 	// Artifact.Unsafe existed on the model, was set at registration and
 	// rendered by the dashboard for months, and was never persisted --

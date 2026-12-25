@@ -2695,3 +2695,35 @@ func TestPostgresStore_LastScanIncompleteRoundTripAndBackfill(t *testing.T) {
 		t.Error("a later start re-ran the backfill and re-flagged a cleared row")
 	}
 }
+
+// Two replicas migrating a pre-column database at once: migrate() holds
+// no lock, so both can pass the DO block's existence check.
+func TestPostgresStore_LastScanIncompleteMigrationRace(t *testing.T) {
+	ctx := context.Background()
+	newTestPostgresStore(t)
+	admin, err := pgxpool.New(ctx, testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	for i := 0; i < 5; i++ {
+		if _, err := admin.Exec(ctx, `ALTER TABLE artifacts DROP COLUMN last_scan_incomplete`); err != nil {
+			t.Fatal(err)
+		}
+		errs := make(chan error, 2)
+		for j := 0; j < 2; j++ {
+			go func() {
+				st, err := artifact.NewPostgresStore(ctx, testDSN(t))
+				if err == nil {
+					st.Close()
+				}
+				errs <- err
+			}()
+		}
+		for j := 0; j < 2; j++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("round %d: concurrent migrate failed: %v", i, err)
+			}
+		}
+	}
+}
