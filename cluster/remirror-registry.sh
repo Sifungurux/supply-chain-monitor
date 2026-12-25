@@ -139,13 +139,14 @@ while IFS='|' read -r id src dst; do
 		continue
 	fi
 
-	# --recursive to bring the artifact's OCI referrers (SBOMs,
-	# attestations) with it, matching internal/scanner/mirror.go's
-	# copyArgs -- a re-mirror that dropped them would silently reduce
-	# what a later scan can see.
+	# --include-referrers (oras 1.4+'s name for --recursive) to bring
+	# the artifact's OCI referrers (SBOMs, attestations) with it, and
+	# --concurrency 3, both matching internal/scanner/mirror.go's
+	# copyArgs -- a re-mirror that dropped referrers would silently
+	# reduce what a later scan can see.
 	# shellcheck disable=SC2016
 	if kubectl exec -n "$NAMESPACE" deploy/monitor-api -- sh -c "$AUTH_PREAMBLE"'
-			oras copy --recursive --to-registry-config "$cfg" -- "$0" "$1"' \
+			oras copy --include-referrers --concurrency 3 --to-registry-config "$cfg" -- "$0" "$1"' \
 			"$src" "$dst" >/dev/null 2>&1; then
 		copied=$((copied+1))
 		printf '  ok    %s  (%sGB free)\n' "$src" "$avail"

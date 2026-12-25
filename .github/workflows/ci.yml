@@ -355,6 +355,28 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Keyless cosign SIGNATURE on the pushed digest, the same step
+      # release-chart.yml runs for the chart.
+      #
+      # The attestation below is not a signature. Until cosign 3.1.6,
+      # `cosign verify` accepted ANY Sigstore bundle from the trusted
+      # identity as one -- GHSA-8984-84r5-8mvx -- so this image, which
+      # was attested but never signed, verified as "signed" both here
+      # and on the rack. With the fixed cosign the dogfood step below
+      # reports it "unsigned", which is true. Signing it makes
+      # "verified" true again rather than a cosign bug.
+      #
+      # cosign-release pins the CLI to the Dockerfile's COSIGN_VERSION,
+      # so what signs and what verifies are the same binary.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+
+      - name: Sign the image (keyless)
+        env:
+          IMAGE_DIGEST: ${{ steps.ref.outputs.image }}@${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$IMAGE_DIGEST"
+
       # Binds a signed statement to the digest just pushed, so a
       # consumer can verify this image came from this workflow and this
       # commit: `gh attestation verify oci://<image>@<digest>

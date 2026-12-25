@@ -312,7 +312,7 @@ scan after that is a same-cluster pull of the exact bytes registered.
 
 **Mechanics** (`internal/scanner/mirror.go`, `internal/api/mirror.go`):
 
-- `oras copy --recursive` does the copy — the same binary already used
+- `oras copy --include-referrers` does the copy — the same binary already used
   for `oras pull`/`oras manifest fetch`, authenticating to both ends from
   the one merged docker config (`--from-registry-config` /
   `--to-registry-config`). Only the destination may be downgraded to
@@ -404,7 +404,7 @@ copy, and the fleet contains both:
 - A **modern Sigstore bundle** — what `actions/attest-build-provenance`
   pushes, media type
   `application/vnd.dev.sigstore.bundle.v0.3+json` — is attached as an OCI
-  **referrer**, and `oras copy --recursive` carries referrers. Measured
+  **referrer**, and `oras copy --include-referrers` carries referrers. Measured
   against this project's own image (CI run 37614709186): copied into a
   local `registry:2` with `copyArgs`' exact flags, the referrer arrived
   and `cosign verify-attestation` against the *copy* exited 0. It works

@@ -327,18 +327,27 @@ func (m *OrasMirror) verify(ctx context.Context, ref, dst, srcDigest string) (st
 // the flag wiring is unit-testable without the real binary or a
 // registry, the same reason RegistryFetcher.pullArgs is.
 //
-// Flag names verified against oras 1.3.2 (the version the Dockerfile
+// Flag names verified against oras 1.5.0 (the version the Dockerfile
 // pins): copy takes --from-*/--to-* variants of the flags the single-
 // target commands spell plainly, so the same file/switch has to be
 // passed twice under two different names.
 func (m *OrasMirror) copyArgs(src, dst string) []string {
-	// --recursive copies the artifact's OCI referrers (attestations,
-	// SBOMs attached via the Referrers API) along with it. It does NOT
-	// follow cosign's classic `sha256-<digest>.sig` sibling TAG, which
-	// is not a referrer -- which is why signature verification keeps
-	// running against the original ref, see internal/api/scan.go's
+	// --include-referrers copies the artifact's OCI referrers
+	// (attestations, SBOMs attached via the Referrers API) along with
+	// it. It was spelled --recursive until oras 1.4 deprecated that
+	// name (it still works, with a warning). It does NOT follow
+	// cosign's classic `sha256-<digest>.sig` sibling TAG, which is not a
+	// referrer -- which is why signature verification keeps running
+	// against the original ref, see internal/api/scan.go's
 	// provenanceRef.
-	args := []string{"copy", "--recursive"}
+	//
+	// --concurrency 3 pins the value oras defaulted to before 1.5
+	// raised it to 8. Mirroring copies every platform of an image and
+	// scm-registry has been the first thing to fall over under mirrored
+	// load (512Mi, OOM at scan cap 16), so the upgrade must not quietly
+	// nearly triple the parallel blob pushes per copy. Raise it here,
+	// deliberately, after measuring the registry.
+	args := []string{"copy", "--include-referrers", "--concurrency", "3"}
 	if m.PlainHTTP && InsecureTransportAllowed(dst) {
 		args = append(args, "--to-plain-http")
 	}

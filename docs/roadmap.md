@@ -58,7 +58,12 @@ probe rounds against cosign 3.1.3 established that it has **no
 `--bundle` flag** on `verify` or `verify-attestation`, so that design was
 never implementable with this binary; and that our SLSA attestation is
 already an OCI **referrer** that `oras copy --recursive` carries, so a
-mirrored copy verifies on its own. What shipped is the useful half:
+mirrored copy verifies on its own. (**2026-12-25:** the dogfooded
+"verified" was partly a cosign bug. Our images were attested but never
+`cosign sign`ed, and cosign ≤3.1.5's `verify` accepted any bundle from
+the trusted identity as a signature (GHSA-8984-84r5-8mvx). Under 3.1.7
+they read `unsigned`. publish-image now signs the image, as
+release-chart already signs the chart.) What shipped is the useful half:
 provenance tries the mirrored ref first and falls back to the original,
 removing an upstream round-trip per scan. A classic `sha256-<digest>.sig`
 tag still does not travel, which is why the fallback stays.

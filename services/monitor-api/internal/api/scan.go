@@ -342,7 +342,7 @@ func (h *handler) scanHoldingSlot(a *artifact.Artifact, scanners []scanner.Scann
 				// this scanner being switched off.
 				// The mirrored copy first when there is one, then the
 				// original -- a Sigstore bundle referrer travels with
-				// `oras copy --recursive` and verifies against the copy,
+				// `oras copy --include-referrers` and verifies against the copy,
 				// while a classic .sig tag does not. See mirror.go's
 				// provenanceRefs for the measurement and for why the
 				// ORDER is what makes this safe.

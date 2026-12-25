@@ -80,9 +80,9 @@ func TestCopyArgs(t *testing.T) {
 	m := testMirror(fakeResolver{})
 	args := strings.Join(m.copyArgs("docker.io/library/nginx:alpine", m.MirrorRef("nginx:alpine")), " ")
 	// copy takes --from-*/--to-* variants, not the plain flag names the
-	// single-target commands use -- verified against oras 1.3.2.
+	// single-target commands use -- verified against oras 1.5.0.
 	for _, want := range []string{
-		"copy --recursive",
+		"copy --include-referrers --concurrency 3",
 		"--from-registry-config /tmp/config.json",
 		// A DIFFERENT file for the destination: the push credential is
 		// kept out of the config every scan-worker Job also reads.

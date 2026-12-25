@@ -1895,7 +1895,7 @@ kubectl -n supply-chain-monitor create secret generic scm-sigstore-root \
 
 **These are cosign v3 mechanisms, and that matters.** v2's
 `--fulcio-url`/`--rekor-url` flags were **removed** from `cosign verify` —
-checked against the v3.1.3 binary, not assumed. Configuring endpoints
+checked against the v3.1.3 binary and re-checked on v3.1.7, not assumed. Configuring endpoints
 that way would be silently ignored, verification would fall back to the
 public root, and it would still report a pass. Every finding names which
 Sigstore judged it (`public Sigstore` / `private Sigstore, trusted root …`)

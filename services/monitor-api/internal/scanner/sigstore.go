@@ -78,7 +78,7 @@ type SigstoreConfig struct {
 	//
 	// This is cosign v3's mechanism. v2's --fulcio-url/--rekor-url
 	// flags are gone from `verify` entirely -- checked against the real
-	// v3.1.3 binary, not assumed -- so a config that named those URLs
+	// v3.1.3 binary (re-checked on v3.1.7), not assumed -- so a config that named those URLs
 	// would be silently ignored, which is the worst possible outcome
 	// for a trust setting: verification would quietly fall back to the
 	// PUBLIC root and still report a pass.
