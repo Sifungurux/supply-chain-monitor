@@ -134,7 +134,11 @@ func (r *OrasDigestResolver) Resolve(ctx context.Context, ref string, plainHTTP 
 		return "", err
 	}
 
-	cmd := exec.CommandContext(ctx, "oras", r.args(ref, plainHTTP)...)
+	pin, err := dialPin(ctx, qualifyDockerHubRef(ref)) // what args() hands oras
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, "oras", withDialPin(r.args(ref, plainHTTP), "--resolve", pin)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

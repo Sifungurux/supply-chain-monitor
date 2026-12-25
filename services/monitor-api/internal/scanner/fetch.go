@@ -116,7 +116,12 @@ func (f *RegistryFetcher) Fetch(ctx context.Context, ref string) (string, func()
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 
-	cmd := exec.CommandContext(ctx, "oras", f.pullArgs(ref, dir)...)
+	pin, err := dialPin(ctx, ref)
+	if err != nil {
+		cleanup()
+		return "", noop, err
+	}
+	cmd := exec.CommandContext(ctx, "oras", withDialPin(f.pullArgs(ref, dir), "--resolve", pin)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

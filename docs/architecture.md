@@ -568,10 +568,25 @@ because the worker's image mode arrives via `ScanWithRaw`.
 `REF_HOST_ALLOWLIST` (`monitorApi.refHostAllowlist`) exempts named
 hosts; the chart populates it with this deployment's own `scm-registry`,
 which would otherwise be refused twice over -- it is both a cluster-DNS
-name and a `ClusterIP` in RFC1918 space. A host that doesn't resolve at
-all is allowed through (there is no address to reach, and an unreachable
-registry at registration time is routine here); the fetch fails on its
-own later.
+name and a `ClusterIP` in RFC1918 space. At **registration** a host that
+doesn't resolve is allowed through (an unreachable registry at
+registration time is routine here).
+
+**At fetch time it fails closed and the dial is pinned (S-3).** The three
+`oras` points of use (`RegistryFetcher.Fetch`, `OrasDigestResolver.Resolve`,
+`OrasMirror.Mirror`) call `dialPin` on the exact ref string `oras`
+receives. It resolves the host `oras` will dial (`docker.io` →
+`registry-1.docker.io`), refuses if that fails or if any answer is a
+blocked class, and passes `--resolve host:port:addr` (`--from-resolve`
+for the copy source). `oras` then connects to the address just vetted
+and never asks DNS itself, which closes the resolve-then-dial rebinding
+window on the in-process path, where `file`/`sarif` scans run with no
+Job egress policy around them. Verified on oras 1.5.0: a correct pin
+pulls, a pin to a dead address fails, so it really doesn't re-resolve.
+Residual: a hostile *registry* can still send `oras` to a host of its
+choosing through a blob redirect or a token realm, which `oras` resolves
+itself. The monitor-api egress policy's metadata `except` is the floor
+there.
 
 **Digest resolution.** `createArtifact`/`bulkCreateArtifacts` resolve
 `Ref`'s OCI content digest at registration time (`oras manifest fetch

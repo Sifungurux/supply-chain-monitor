@@ -292,7 +292,12 @@ func (m *OrasMirror) Mirror(ctx context.Context, ref, srcDigest string) (string,
 		return "", err
 	}
 
-	cmd := exec.CommandContext(ctx, "oras", m.copyArgs(qualifyDockerHubRef(ref), dst)...)
+	src := qualifyDockerHubRef(ref)
+	pin, err := dialPin(ctx, src)
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, "oras", withDialPin(m.copyArgs(src, dst), "--from-resolve", pin)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

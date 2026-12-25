@@ -62,14 +62,14 @@ const refResolveTimeout = 5 * time.Second
 // refused, never the address it resolved to (that would turn a 400 into
 // an internal-DNS oracle). The resolved address is logged instead.
 //
-// ponytail: resolve-then-connect is inherently TOCTOU -- a hostile DNS
-// server can answer this lookup with a public address and oras's with
-// 169.254.169.254 (classic rebinding). Closing that needs the
-// connection itself pinned to the address validated here, which means
-// dialing the registry in-process instead of shelling out to oras.
-// Calling this again at each point of use (fetch.go, digest.go) shrinks
-// the window rather than closing it; pin the dial if the registry
-// client ever moves in-process.
+// Resolve-then-connect is TOCTOU on its own: a hostile DNS server can
+// answer this lookup with a public address and oras's with
+// 169.254.169.254 (classic rebinding). The oras points of use close
+// that with dialPin (S-3): they resolve once, vet every address, and
+// pass `--resolve host:port:addr` so oras connects to the vetted
+// address and never asks DNS itself. This function stays tolerant of
+// unresolvable hosts because registration is; dialPin, at fetch time,
+// is not.
 func ValidateRef(ctx context.Context, ref string) error {
 	if scheme, _, ok := strings.Cut(ref, "://"); ok {
 		return fmt.Errorf("ref must be an OCI registry reference (host/repo:tag), not a %q URL", scheme)
@@ -147,7 +147,7 @@ func validateRefHost(ctx context.Context, ref, host string) error {
 
 	rctx, cancel := context.WithTimeout(ctx, refResolveTimeout)
 	defer cancel()
-	addrs, err := net.DefaultResolver.LookupIPAddr(rctx, host)
+	addrs, err := lookupIPAddr(rctx, host)
 	if err != nil {
 		// Deliberately open: a host that doesn't resolve has no address
 		// to reach, so there is nothing to protect against here, and
@@ -166,6 +166,94 @@ func validateRefHost(ctx context.Context, ref, host string) error {
 		}
 	}
 	return nil
+}
+
+// lookupIPAddr is the resolver both ValidateRef and dialPin use; a
+// variable only so tests can play a rebinding DNS server.
+var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+// dialPin vets the host oras is about to dial for orasRef -- the EXACT
+// string handed to oras, whose first segment oras treats as the
+// registry -- and returns an oras `--resolve` value
+// ("host:port:address") pinning the connection to an address it just
+// checked (S-3). "" means nothing to pin: a host-less ref oras refuses
+// by itself, or a REF_HOST_ALLOWLIST host (this deployment's own
+// registry, deliberately in-cluster).
+//
+// Unlike ValidateRef this FAILS CLOSED on a host that does not resolve:
+// at fetch time there is no registration to keep tolerant, and an
+// address nobody vetted is exactly what the pin exists to refuse.
+//
+// ponytail: pins the registry host only. Two registry-CHOSEN hosts are
+// still resolved by oras itself: a blob redirect's Location (oras
+// follows redirects; the CLI has no switch to refuse them) and a token
+// realm in WWW-Authenticate. Both need a hostile registry, not just
+// hostile DNS. The monitor-api egress NetworkPolicy's metadata `except`
+// is the floor there; closing them means an in-process registry client
+// with a redirect/realm policy.
+func dialPin(ctx context.Context, orasRef string) (string, error) {
+	tok, _, ok := strings.Cut(orasRef, "/")
+	if !ok {
+		return "", nil
+	}
+	host := hostOf(tok)
+	if host == "" || refHostAllowed(host) {
+		return "", nil
+	}
+	if strings.HasSuffix(host, ".svc.cluster.local") {
+		return "", fmt.Errorf("ref host %q is an in-cluster service address -- refused (set %s to permit it)", host, RefHostAllowlistEnv)
+	}
+	port := "443"
+	if _, p, err := net.SplitHostPort(strings.ToLower(tok)); err == nil && p != "" {
+		port = p
+	}
+	dial := host
+	if dial == "docker.io" {
+		dial = "registry-1.docker.io" // where oras actually connects for docker.io
+	}
+
+	rctx, cancel := context.WithTimeout(ctx, refResolveTimeout)
+	defer cancel()
+	addrs, err := lookupIPAddr(rctx, dial)
+	if err != nil || len(addrs) == 0 {
+		return "", fmt.Errorf("ref host %q did not resolve -- refused at fetch time (unresolvable hosts are only tolerated at registration)", host)
+	}
+	var pick net.IP
+	for _, a := range addrs {
+		if class := blockedAddrClass(a.IP); class != "" {
+			slog.Warn("refused ref at fetch time", "ref", orasRef, "host", dial, "ip", a.IP, "class", class)
+			return "", fmt.Errorf("ref host %q resolves to a %s address -- refused (set %s to permit it)", host, class, RefHostAllowlistEnv)
+		}
+		if pick == nil || (pick.To4() == nil && a.IP.To4() != nil) {
+			pick = a.IP // prefer IPv4: the pod network may have no v6 route
+		}
+	}
+	return bracketV6(dial) + ":" + port + ":" + bracketV6(pick.String()), nil
+}
+
+func bracketV6(h string) string {
+	if ip := net.ParseIP(h); ip != nil && ip.To4() == nil {
+		return "[" + h + "]"
+	}
+	return h
+}
+
+// withDialPin inserts `flag pin` ahead of the "--" that ends an oras
+// invocation's flags. No pin, no change.
+func withDialPin(args []string, flag, pin string) []string {
+	if pin == "" {
+		return args
+	}
+	for i, a := range args {
+		if a == "--" {
+			out := append([]string{}, args[:i]...)
+			out = append(out, flag, pin)
+			return append(out, args[i:]...)
+		}
+	}
+	return append(args, flag, pin)
 }
 
 // refHosts returns every host this ref could actually be fetched from,
