@@ -54,6 +54,10 @@ spec:
       initContainers:
         - name: render-config
           image: "{{ .Values.dashboard.image.repository }}:{{ .Values.dashboard.image.tag }}"
+          # Same budget as nginx: it is the same image doing one sed, and
+          # an init container's requests only raise the pod's if larger.
+          resources:
+            {{- toYaml .Values.dashboard.resources | nindent 12 }}
           # initContainers are judged by Pod Security Admission exactly
           # like regular containers -- this one had no securityContext
           # at all and was the only thing (besides clamav, deliberately)
