@@ -330,6 +330,13 @@ type Artifact struct {
 	// scanner.ClassifyScanError for the full set of codes. Cleared on
 	// the next scan that isn't a total failure.
 	LastScanFailureReason string `json:"last_scan_failure_reason,omitempty"`
+	// LastScanIncomplete: at least one scanner failed in the latest FULL
+	// scan, so the findings a policy gates on are partial. Written only
+	// by full rounds, like LastScanAt. LastScanErrors cannot answer this:
+	// it is sticky, and an sbom-only round overwrites it and moves
+	// LastScanErrorAt past LastScanAt, whether or not the full scan
+	// before it was complete.
+	LastScanIncomplete bool `json:"last_scan_incomplete,omitempty"`
 	// LastScanAt is when the /scan endpoint last completed for this
 	// artifact -- nil until the first scan runs. Deliberately its own
 	// field rather than reusing UpdatedAt: UpdatedAt also moves on

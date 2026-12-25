@@ -785,6 +785,8 @@ func (h *handler) scanHoldingSlot(a *artifact.Artifact, scanners []scanner.Scann
 		// must still clear: leaving it set would badge a healthy
 		// artifact with the reason it failed last week.
 		art.LastScanFailureReason = failureReason
+		// Current state, full rounds only: see Artifact.LastScanIncomplete.
+		art.LastScanIncomplete = len(scanErrors) > 0
 		// FULL SCANS ONLY (the sbom-only path returned above).
 		// LastScanAt is the freshness clock the staleness badge,
 		// Store.CountStaleScans and the full sweep's own rescan

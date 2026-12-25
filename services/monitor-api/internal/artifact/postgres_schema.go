@@ -86,6 +86,14 @@ var schemaStatements = []string{
 	// DEFAULT '' matches "no failure reason set," the same convention
 	// every other optional string column on this table already uses.
 	`ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS last_scan_failure_reason TEXT NOT NULL DEFAULT ''`,
+	// Artifact.LastScanIncomplete. The backfill is exact, not a guess:
+	// a full round stamps last_scan_at and (on errors) last_scan_error_at
+	// from the same instant, so equality means the latest full round had
+	// errors. Rows where a later sbom-only failure moved
+	// last_scan_error_at stay false until their next full scan. Safe to
+	// re-run on every start: equality keeps implying the same thing.
+	`ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS last_scan_incomplete BOOLEAN NOT NULL DEFAULT false`,
+	`UPDATE artifacts SET last_scan_incomplete = true WHERE NOT last_scan_incomplete AND last_scan_error_at IS NOT NULL AND last_scan_error_at = last_scan_at`,
 	// Artifact.Unsafe existed on the model, was set at registration and
 	// rendered by the dashboard for months, and was never persisted --
 	// no column, absent from every INSERT, SELECT and UPDATE. So it was

@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const selectArtifactColumns = `SELECT id, ref, source_ref, digest, type, status, current_stage, created_at, updated_at, last_scan_at, last_scan_error_at, maintainer_team, maintainer_email, last_scan_failure_reason, unsafe, provenance, provenance_checked_at, provenance_trust_root, scan_durations_ms FROM artifacts`
+const selectArtifactColumns = `SELECT id, ref, source_ref, digest, type, status, current_stage, created_at, updated_at, last_scan_at, last_scan_error_at, maintainer_team, maintainer_email, last_scan_failure_reason, unsafe, provenance, provenance_checked_at, provenance_trust_root, scan_durations_ms, last_scan_incomplete FROM artifacts`
 
 func (s *PostgresStore) Create(ref string, t Type) (*Artifact, error) {
 	ctx := context.Background()
@@ -46,7 +46,7 @@ func scanArtifactRow(row rowScanner) (*Artifact, error) {
 	var a Artifact
 	var typ, status string
 
-	err := row.Scan(&a.ID, &a.Ref, &a.SourceRef, &a.Digest, &typ, &status, &a.CurrentStage, &a.CreatedAt, &a.UpdatedAt, &a.LastScanAt, &a.LastScanErrorAt, &a.MaintainerTeam, &a.MaintainerEmail, &a.LastScanFailureReason, &a.Unsafe, &a.Provenance, &a.ProvenanceCheckedAt, &a.ProvenanceTrustRoot, &a.ScanDurationsMs)
+	err := row.Scan(&a.ID, &a.Ref, &a.SourceRef, &a.Digest, &typ, &status, &a.CurrentStage, &a.CreatedAt, &a.UpdatedAt, &a.LastScanAt, &a.LastScanErrorAt, &a.MaintainerTeam, &a.MaintainerEmail, &a.LastScanFailureReason, &a.Unsafe, &a.Provenance, &a.ProvenanceCheckedAt, &a.ProvenanceTrustRoot, &a.ScanDurationsMs, &a.LastScanIncomplete)
 	if err != nil {
 		return nil, err
 	}
@@ -483,8 +483,8 @@ func (s *PostgresStore) Update(id string, mutate func(*Artifact)) (*Artifact, er
 	// mirror with no source_ref has lost where it came from, with no way
 	// back. One statement, one transaction, so there is no window in
 	// which only half of that rewrite is on disk.
-	if _, err := tx.Exec(ctx, `UPDATE artifacts SET status = $1, current_stage = $2, digest = $3, updated_at = $4, last_scan_at = $5, last_scan_error_at = $6, maintainer_team = $7, maintainer_email = $8, last_scan_failure_reason = $9, unsafe = $10, provenance = $11, provenance_checked_at = $12, provenance_trust_root = $13, ref = $14, source_ref = $15, scan_durations_ms = $16 WHERE id = $17`,
-		string(a.Status), a.CurrentStage, a.Digest, a.UpdatedAt, a.LastScanAt, a.LastScanErrorAt, a.MaintainerTeam, a.MaintainerEmail, a.LastScanFailureReason, a.Unsafe, a.Provenance, a.ProvenanceCheckedAt, a.ProvenanceTrustRoot, a.Ref, a.SourceRef, a.ScanDurationsMs, a.ID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE artifacts SET status = $1, current_stage = $2, digest = $3, updated_at = $4, last_scan_at = $5, last_scan_error_at = $6, maintainer_team = $7, maintainer_email = $8, last_scan_failure_reason = $9, unsafe = $10, provenance = $11, provenance_checked_at = $12, provenance_trust_root = $13, ref = $14, source_ref = $15, scan_durations_ms = $16, last_scan_incomplete = $17 WHERE id = $18`,
+		string(a.Status), a.CurrentStage, a.Digest, a.UpdatedAt, a.LastScanAt, a.LastScanErrorAt, a.MaintainerTeam, a.MaintainerEmail, a.LastScanFailureReason, a.Unsafe, a.Provenance, a.ProvenanceCheckedAt, a.ProvenanceTrustRoot, a.Ref, a.SourceRef, a.ScanDurationsMs, a.LastScanIncomplete, a.ID); err != nil {
 		return nil, fmt.Errorf("update artifact: %w", err)
 	}
 

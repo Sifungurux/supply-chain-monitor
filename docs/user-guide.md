@@ -214,6 +214,8 @@ And a real failure, from an artifact registered but never scanned:
 }
 ```
 
+`requireScanWithinDays` also fails an artifact whose latest full scan had a scanner fail (`last_scan_incomplete: true` on the artifact). Without that, a `maxSeverity` gate would pass on whatever the surviving scanners found. A rescan that completes clears it. A failed nightly SBOM re-evaluation does not set it, because that round only refreshes CVE matches.
+
 > **Check `configured`, not just `pass`.** With no policy set, the endpoint answers honestly that nothing was checked. A gate that ignores this field reports a green light on a deployment that has no policy at all. The [Tekton gate Task](#7-tekton-integration) fails closed on it.
 
 ### Pin the digest your build produced

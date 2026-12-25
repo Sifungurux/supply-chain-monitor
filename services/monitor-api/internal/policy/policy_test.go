@@ -219,6 +219,15 @@ func TestEvaluate_Flags(t *testing.T) {
 		if !strings.Contains(got.Violations[0].Detail, "never been scanned") {
 			t.Errorf("detail = %q, want it to say the artifact was never scanned", got.Violations[0].Detail)
 		}
+		// A fresh but incomplete full scan fails: its findings are partial.
+		got = policy.Evaluate(p, artifact.Artifact{LastScanAt: &fresh, LastScanIncomplete: true}, now)
+		if got.Pass || !strings.Contains(got.Violations[0].Detail, "did not complete") {
+			t.Errorf("an incomplete fresh scan: %+v, want a did-not-complete violation", got)
+		}
+		// ...but only under this rule: other policies are unaffected.
+		if !policy.Evaluate(mustLoad(t, `{"requireSBOM": true}`), artifact.Artifact{HasSBOM: true, LastScanAt: &fresh, LastScanIncomplete: true}, now).Pass {
+			t.Error("LastScanIncomplete failed a policy without requireScanWithinDays")
+		}
 	})
 }
 

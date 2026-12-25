@@ -2639,3 +2639,42 @@ func TestPostgresStore_SourceModesBackfill(t *testing.T) {
 		t.Errorf("%d cve rows still un-attributed after the backfill", n)
 	}
 }
+
+func TestPostgresStore_LastScanIncompleteRoundTripAndBackfill(t *testing.T) {
+	s := newTestPostgresStore(t)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	later := at.Add(time.Hour)
+	mk := func(ref string, fn func(*artifact.Artifact)) string {
+		t.Helper()
+		a, err := s.Create(ref, artifact.TypeImage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Update(a.ID, fn); err != nil {
+			t.Fatal(err)
+		}
+		return a.ID
+	}
+	roundTrip := mk("incomplete-rt:1", func(a *artifact.Artifact) { a.LastScanIncomplete = true })
+	// Pre-column rows: the full round stamped both clocks from one instant.
+	legacyPartial := mk("incomplete-legacy:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &at })
+	// A later sbom-only failure moved the error clock: not inferable.
+	sweptAfter := mk("incomplete-swept:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &later })
+
+	s2 := newTestPostgresStore(t) // restart: migrate runs the backfill
+	for id, want := range map[string]bool{roundTrip: true, legacyPartial: true, sweptAfter: false} {
+		a, err := s2.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.LastScanIncomplete != want {
+			t.Errorf("%s: LastScanIncomplete = %v, want %v", a.Ref, a.LastScanIncomplete, want)
+		}
+	}
+	if _, err := s2.Update(roundTrip, func(a *artifact.Artifact) { a.LastScanIncomplete = false }); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := s2.Get(roundTrip); a.LastScanIncomplete {
+		t.Error("clearing LastScanIncomplete did not persist")
+	}
+}

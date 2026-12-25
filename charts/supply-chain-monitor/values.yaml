@@ -718,7 +718,9 @@ monitorApi:
   #     # Fail an artifact with no generated SBOM.
   #     requireSBOM: true
   #     # Fail an artifact scanned longer ago than this -- and one never
-  #     # scanned at all, which is the stricter and correct reading.
+  #     # scanned at all, which is the stricter and correct reading --
+  #     # and one whose latest full scan had a scanner fail
+  #     # (last_scan_incomplete), since its findings are partial.
   #     requireScanWithinDays: 7
   #     # Fail on any active denylisted-license finding, reusing what
   #     # licenseDenylist above already produced during a scan.

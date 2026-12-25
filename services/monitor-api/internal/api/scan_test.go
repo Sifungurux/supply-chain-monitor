@@ -2024,3 +2024,38 @@ func TestScanArtifact_FailedCVEScannerKeepsItsAttribution(t *testing.T) {
 		t.Errorf("after grype failed: source=%q modes=%q, want grype kept", f.Source, f.SourceModes)
 	}
 }
+
+// The four cases LastScanIncomplete exists to tell apart. The sticky
+// LastScanErrors/LastScanErrorAt pair cannot: a failed sbom-only round
+// overwrites them identically whether the full scan before it was
+// complete or not (cases 3 and 4).
+func TestScanArtifact_LastScanIncompleteTracksTheLatestFullScan(t *testing.T) {
+	trivyLike := &fakeScanner{findings: []artifact.Finding{{ID: "CVE-1", Severity: "high", Source: "trivy"}}}
+	reeval := &grypeSBOMLike{findings: []artifact.Finding{{ID: "CVE-1", Severity: "high", Source: "grype"}}}
+	h, store := newSBOMReevalRouter(scanner.Registry{artifact.TypeImage: {trivyLike}}, reeval)
+	created := mustCreate(t, store, "alpine:3.19", artifact.TypeImage)
+	if err := store.SaveDocument(created.ID, artifact.DocumentKindSBOM, "application/json", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	step := func(name string, mode string, want bool) {
+		t.Helper()
+		var a *artifact.Artifact
+		if mode == "" {
+			_, a = scanAndWait(t, h, store, created.ID)
+		} else {
+			_, a = scanModeAndWait(t, h, store, created.ID, mode)
+		}
+		if a.LastScanIncomplete != want {
+			t.Fatalf("%s: LastScanIncomplete = %v, want %v (errors %q)", name, a.LastScanIncomplete, want, a.LastScanErrors)
+		}
+	}
+	trivyLike.err = errors.New("trivy OOM-killed")
+	step("1 full scan partial", "", true)
+	trivyLike.err = nil
+	step("2 full scan recovered", "", false)
+	reeval.err = errors.New("grype OOM-killed")
+	step("3 failed sweep after a clean full scan", "sbom-only", false)
+	trivyLike.err = errors.New("trivy OOM-killed")
+	step("4a full scan partial again", "", true)
+	step("4 failed sweep after a partial full scan", "sbom-only", true)
+}
