@@ -2561,3 +2561,81 @@ func TestPostgresStore_ScanDurationsRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// H-new-3: source_modes round-trips through Get and List, and the
+// startup backfill stamps legacy cve rows from the artifact's type --
+// image rows as image-mode, sbom rows as sbom-mode -- leaving other
+// buckets and already-attributed rows alone, and touching nothing on a
+// second run.
+func TestPostgresStore_SourceModesBackfill(t *testing.T) {
+	s := newTestPostgresStore(t)
+	img, err := s.Create("source-modes-img:1", artifact.TypeImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := s.Create("source-modes-sbom:1", artifact.TypeSBOM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(img.ID, func(a *artifact.Artifact) {
+		a.CVEFindings = []artifact.Finding{
+			{ID: "CVE-LEGACY", Source: "trivy, grype"},
+			{ID: "CVE-NEW", Source: "trivy", SourceModes: "trivy:image, trivy:sbom"},
+		}
+		a.MalwareFindings = []artifact.Finding{{ID: "EICAR", Source: "clamav"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(sb.ID, func(a *artifact.Artifact) {
+		a.CVEFindings = []artifact.Finding{{ID: "CVE-S", Source: "trivy"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Round trip, before any backfill.
+	got, err := s.Get(img.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modes := map[string]string{}
+	for _, f := range got.CVEFindings {
+		modes[f.ID] = f.SourceModes
+	}
+	if modes["CVE-NEW"] != "trivy:image, trivy:sbom" || modes["CVE-LEGACY"] != "" {
+		t.Fatalf("round trip = %v", modes)
+	}
+
+	// Restart: migrate runs the backfill.
+	s2 := newTestPostgresStore(t)
+	check := func(id, fid, want string) {
+		t.Helper()
+		a, err := s2.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range append(a.CVEFindings, a.MalwareFindings...) {
+			if f.ID == fid && f.SourceModes != want {
+				t.Errorf("%s modes = %q, want %q", fid, f.SourceModes, want)
+			}
+		}
+	}
+	check(img.ID, "CVE-LEGACY", "grype:image, trivy:image")
+	check(img.ID, "CVE-NEW", "trivy:image, trivy:sbom")
+	check(img.ID, "EICAR", "")
+	check(sb.ID, "CVE-S", "trivy:sbom")
+
+	// Idempotent: nothing left to backfill on these artifacts.
+	pool, err := pgxpool.New(context.Background(), testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var n int
+	if err := pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM findings WHERE artifact_id = ANY($1) AND bucket = 'cve' AND source_modes = ''`,
+		[]string{img.ID, sb.ID}).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("%d cve rows still un-attributed after the backfill", n)
+	}
+}

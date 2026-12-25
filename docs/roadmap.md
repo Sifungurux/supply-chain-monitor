@@ -25,7 +25,7 @@ Work in the current phase, tracked to completion. Items graduate here from
 | H-3 | Provenance verification on; bundle support; dogfooded in CI; `require_provenance` | 1 | done — see below; "bundle support" landed as a scanner change, not the upload endpoint it was scoped as | #232, #234 |
 | S-8 | Registry credentials never on argv | 1 | done — the fallback is unexpressible, not merely unused | #241 |
 | S-9 | Loud warning when backups run unencrypted; `make backup-key` in quickstart | 1 | done | #240 |
-| H-5 | Per-source finding ownership in the SBOM sweep; trivy + grype re-evaluate | 1 | **partially done** — see below; the ownership half cannot be switched on | #242, #243 |
+| H-5 | Per-source finding ownership in the SBOM sweep; trivy + grype re-evaluate | 1 | **done 2026-12-25** — the ownership half is wired, on `(tool, mode)` attribution (H-new-3 of the 2026-12-23 review); see below | #242, #243 |
 | M-2 | CycloneDX SBOM+VEX export; fleet findings CSV; validated by a Dependency-Track import | 1 | done — validated against DT 4.14.6; see below for what DT cannot apply | #244, #254, #255 |
 
 **Phase 0 is complete.** Two things it did not finish, carried deliberately
@@ -55,10 +55,9 @@ rather than silently:
 **Phase 1 is complete** (closed 2026-11-23), with one item carried
 rather than finished:
 
-- **H-5's ownership half** stays landed-but-unwired until findings are
-  attributed by `(tool, mode)`. That is a schema change plus a backfill,
-  scheduled as its own item, not a Phase 1 follow-up. Until then a fixed
-  CVE waits for a full scan to be marked fixed (see below).
+- **H-5's ownership half** shipped 2026-12-25 on `(tool, mode)`
+  attribution: the schema change plus backfill, scheduled by the
+  2026-12-23 review as H-new-3 (see below).
 - **M-2 has never carried a real decision**: the fleet has no
   `not_affected` or accepted findings, so the DT import is proven only
   with harness-marked ones.
@@ -82,27 +81,26 @@ provenance tries the mirrored ref first and falls back to the original,
 removing an upstream round-trip per scan. A classic `sha256-<digest>.sig`
 tag still does not travel, which is why the fallback stays.
 
-**H-5 is partially delivered, and the remaining half is blocked on
-something the data model cannot currently express.** "trivy + grype
-re-evaluate" shipped: under `cveScanner: both` the nightly round now runs
-both tools instead of trivy alone, so grype's findings (4,557 of 46,728
-open here) are refreshed rather than left to rot. "Per-source finding
-ownership" also shipped as a mechanism — `RetainUnrunSources` keeps a
-round from resolving a finding whose scanner never ran — but it is
-**landed unwired**, because it is not sufficient to turn fix-detection on.
-
-`Finding.Source` records WHICH TOOL re-checked a finding, never WHICH
-MODE. The cve bucket is built by IMAGE-mode scans while the sweep is
-SBOM-mode, so a finding image-mode trivy took from a binary the SBOM does
-not describe is absent from SBOM-mode trivy's report while "trivy" is on
-record as having re-checked it. Full scanner coverage would resolve it
-anyway. Closing H-5 means attributing findings by `(tool, mode)` — a
-schema change plus a backfill for every stored finding — and that is a
-item in its own right, not a follow-up commit.
-
-Until then a genuinely-fixed CVE still waits for a full scan, which
-remains the right trade: a stale "open" is visible and self-corrects, a
-wrong "fixed" is invisible and does not.
+**H-5 is delivered: the ownership half runs on `(tool, mode)`
+attribution (2026-12-25, H-new-3).** `Finding.SourceModes` (column
+`source_modes`) records which tool reported a finding *and in which mode*:
+`trivy:image`, `grype:sbom`, and so on. Stored cve rows were backfilled from
+the artifact's type, and an empty value (a row an older pod wrote) reads as
+image-mode. The sbom sweep now has fix-detection on, through
+`RetainUnrunSources` keyed on `tool:mode` with the scanners that finished
+clean. A finding resolves only when every claim on it was re-checked in its
+own mode: claimed solely by sbom-mode tools that all ran, and absent. Every
+image-mode finding, every legacy row, and every finding whose scanner failed
+stays exactly as stored. Already-fixed and not_affected findings are never
+handed back as "still reported", so they are never reopened. What this buys
+is narrow by design. A CVE the sweep itself introduced (a new advisory
+matched against the stored SBOM) and later withdrawn or fixed now resolves
+at the next sweep instead of waiting for a full scan. An image-mode finding
+still waits for a full scan, and the constraint stands: a stale "open" is
+visible and self-corrects, a wrong "fixed" is invisible and does not. The
+same change fixed a narrowing seen live (Q-1): a full round where grype was
+OOM-killed rewrote "grype, trivy" to "trivy". `CarrySourcesForward` now
+also runs whenever a cve scanner failed.
 
 **M-2's Dependency-Track import needed two fixes the export alone did not
 show.** grype's "Negligible" severity is outside CycloneDX's enum and made

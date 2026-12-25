@@ -67,6 +67,15 @@ type Finding struct {
 	Severity string `json:"severity"`
 	Title    string `json:"title"`
 	Source   string `json:"source"` // e.g. "trivy", "clamav"
+	// SourceModes is Source with the MODE each tool ran in: the sorted,
+	// ", "-joined set of "tool:mode" pairs ("grype:image, trivy:image,
+	// trivy:sbom"), mode being the artifact type a round scanned, or
+	// "sbom" for the sbom-only re-evaluation sweep. Same format as Source
+	// so mergeSourceList handles both. Set by runScan for the cve bucket
+	// only; empty means a row written before this existed, which
+	// ModesOf reads as image-mode. See RetainUnrunSources for why the
+	// mode matters.
+	SourceModes string `json:"source_modes,omitempty"`
 	// Status, FirstSeenAt, ResolvedAt, and Justification are lifecycle
 	// metadata managed entirely by MergeFindings (merge.go) -- never set
 	// directly by a Scanner implementation or trusted from an external

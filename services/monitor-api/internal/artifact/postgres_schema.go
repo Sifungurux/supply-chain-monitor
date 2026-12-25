@@ -395,6 +395,19 @@ var schemaStatements = []string{
 	// Cleanup deletes by artifact; expiry sweeps delete by time.
 	`CREATE INDEX IF NOT EXISTS scan_tokens_artifact_idx ON scan_tokens (artifact_id)`,
 	`CREATE INDEX IF NOT EXISTS scan_tokens_expires_idx ON scan_tokens (expires_at)`,
+	// (tool, mode) attribution -- see Finding.SourceModes. Backfilled
+	// for cve rows from the owning artifact's type: every stored cve
+	// finding came from a full scan of that type (the sbom sweep was
+	// never allowed to add attribution it could later be judged on).
+	// Idempotent: after the first run only rows an older pod rewrote
+	// during a version skew match, and ModesOf covers those until then.
+	`ALTER TABLE findings ADD COLUMN IF NOT EXISTS source_modes TEXT NOT NULL DEFAULT ''`,
+	`UPDATE findings f SET source_modes = (
+		SELECT string_agg(t || ':' || a.type, ', ' ORDER BY t)
+		FROM (SELECT DISTINCT trim(x) AS t FROM unnest(string_to_array(f.source, ',')) x WHERE trim(x) <> '') s
+	)
+	FROM artifacts a
+	WHERE a.id = f.artifact_id AND f.bucket = 'cve' AND f.source_modes = '' AND trim(f.source) <> ''`,
 }
 
 // optionalSchemaStatements are BEST EFFORT: a failure is logged and

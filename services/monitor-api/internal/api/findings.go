@@ -176,6 +176,10 @@ func (h *handler) submitFindings(w http.ResponseWriter, r *http.Request) {
 	for i := range req.Findings {
 		req.Findings[i].EPSSScore = 0
 		req.Findings[i].KnownExploited = false
+		// Attribution is the server's to record, never the caller's:
+		// an external finding claims no mode, which ModesOf reads as
+		// image -- one the sbom sweep can never resolve.
+		req.Findings[i].SourceModes = ""
 	}
 	// Re-derived from the feeds, before the store.Update below rather
 	// than inside its closure -- see scanArtifact's own comment for why

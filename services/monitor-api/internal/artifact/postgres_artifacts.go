@@ -337,14 +337,14 @@ func (s *PostgresStore) fillChildrenBatch(ctx context.Context, ids []string, byI
 	// exactly that way, so the dashboard -- which renders detail pages
 	// from the LIST payload -- showed no KEV badges while the artifact
 	// endpoint returned them correctly.
-	findingRows, err := s.pool.Query(ctx, `SELECT artifact_id, bucket, finding_id, severity, title, source, status, first_seen_at, resolved_at, justification, epss_score, known_exploited, accepted_until, accepted_by, acceptance_reason FROM findings WHERE artifact_id = ANY($1) ORDER BY artifact_id, id`, ids)
+	findingRows, err := s.pool.Query(ctx, `SELECT artifact_id, bucket, finding_id, severity, title, source, status, first_seen_at, resolved_at, justification, epss_score, known_exploited, accepted_until, accepted_by, acceptance_reason, source_modes FROM findings WHERE artifact_id = ANY($1) ORDER BY artifact_id, id`, ids)
 	if err != nil {
 		return fmt.Errorf("batch load findings: %w", err)
 	}
 	for findingRows.Next() {
 		var artifactID, bucket string
 		var f Finding
-		if err := findingRows.Scan(&artifactID, &bucket, &f.ID, &f.Severity, &f.Title, &f.Source, &f.Status, &f.FirstSeenAt, &f.ResolvedAt, &f.Justification, &f.EPSSScore, &f.KnownExploited, &f.AcceptedUntil, &f.AcceptedBy, &f.AcceptanceReason); err != nil {
+		if err := findingRows.Scan(&artifactID, &bucket, &f.ID, &f.Severity, &f.Title, &f.Source, &f.Status, &f.FirstSeenAt, &f.ResolvedAt, &f.Justification, &f.EPSSScore, &f.KnownExploited, &f.AcceptedUntil, &f.AcceptedBy, &f.AcceptanceReason, &f.SourceModes); err != nil {
 			findingRows.Close()
 			return fmt.Errorf("scan findings row: %w", err)
 		}

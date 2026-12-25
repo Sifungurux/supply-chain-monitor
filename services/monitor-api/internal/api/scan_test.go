@@ -1430,6 +1430,10 @@ func (g *grypeSBOMLike) ScanForArtifact(_ context.Context, ref, artifactID strin
 
 func (g *grypeSBOMLike) Bucket() string { return "cve" }
 
+// Kind matches IsolatedGrypeScanner's, which is what the sweep's
+// (tool, mode) coverage is built from.
+func (g *grypeSBOMLike) Kind() string { return "grype" }
+
 func (g *grypeSBOMLike) observed() (artifactID string, scanFor, plain int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1948,5 +1952,75 @@ func TestScanArtifact_SBOMOnlyRecordsNoDuration(t *testing.T) {
 	if len(after.ScanDurationsMs) != 1 {
 		t.Errorf("scan_durations_ms = %v after an sbom-only round, want the full scan's single entry untouched",
 			after.ScanDurationsMs)
+	}
+}
+
+// H-new-3 end to end: the sweep resolves a finding only sbom-mode grype
+// ever claimed, once grype re-checks the same SBOM and it is gone; the
+// image-mode majority stays open through every sweep.
+func TestScanArtifact_SBOMOnlyResolvesOnlyItsOwnModesFindings(t *testing.T) {
+	trivyLike := &fakeScanner{findings: []artifact.Finding{{ID: "CVE-IMAGE", Severity: "high", Source: "trivy"}}}
+	reeval := &grypeSBOMLike{findings: []artifact.Finding{{ID: "CVE-SWEPT", Severity: "high", Source: "grype"}}}
+	h, store := newSBOMReevalRouter(scanner.Registry{artifact.TypeImage: {trivyLike}}, reeval)
+	created := mustCreate(t, store, "alpine:3.19", artifact.TypeImage)
+	if _, full := scanAndWait(t, h, store, created.ID); full.Status != artifact.StatusScanned {
+		t.Fatal("precondition: the full scan must succeed")
+	}
+	if err := store.SaveDocument(created.ID, artifact.DocumentKindSBOM, "application/json", []byte(`{}`)); err != nil {
+		t.Fatalf("SaveDocument: %v", err)
+	}
+	status := func(a *artifact.Artifact) map[string]artifact.Finding {
+		m := map[string]artifact.Finding{}
+		for _, f := range a.CVEFindings {
+			m[f.ID] = f
+		}
+		return m
+	}
+
+	_, first := scanModeAndWait(t, h, store, created.ID, "sbom-only")
+	if f := status(first)["CVE-SWEPT"]; f.Status != artifact.FindingStatusOpen || f.SourceModes != "grype:sbom" {
+		t.Fatalf("after sweep 1 CVE-SWEPT = %+v, want open grype:sbom", f)
+	}
+	if f := status(first)["CVE-IMAGE"]; f.SourceModes != "trivy:image" {
+		t.Fatalf("full-scan finding modes = %q, want trivy:image", f.SourceModes)
+	}
+
+	// Sweep 2 fails: nothing may resolve (the scanner did not re-check).
+	reeval.err = errors.New("grype OOM-killed")
+	reeval.findings = nil
+	_, failed := scanModeAndWait(t, h, store, created.ID, "sbom-only")
+	if f := status(failed)["CVE-SWEPT"]; f.Status != artifact.FindingStatusOpen {
+		t.Fatalf("a FAILED sweep resolved CVE-SWEPT: %+v", f)
+	}
+
+	// Sweep 3 runs clean and reports nothing.
+	reeval.err = nil
+	_, clean := scanModeAndWait(t, h, store, created.ID, "sbom-only")
+	got := status(clean)
+	if got["CVE-SWEPT"].Status != artifact.FindingStatusFixed {
+		t.Errorf("CVE-SWEPT = %q, want fixed -- sbom-mode grype re-checked the same SBOM and it is gone", got["CVE-SWEPT"].Status)
+	}
+	if got["CVE-IMAGE"].Status != artifact.FindingStatusOpen {
+		t.Errorf("CVE-IMAGE = %q, want open -- no sbom-mode scan can vouch for an image-mode finding", got["CVE-IMAGE"].Status)
+	}
+}
+
+// Q-1: a FULL round in which a CVE scanner failed must not narrow the
+// attribution of findings that scanner reported before.
+func TestScanArtifact_FailedCVEScannerKeepsItsAttribution(t *testing.T) {
+	trivyLike := &fakeScanner{findings: []artifact.Finding{{ID: "CVE-1", Severity: "high", Source: "trivy"}}}
+	grypeLike := &grypeSBOMLike{findings: []artifact.Finding{{ID: "CVE-1", Severity: "high", Source: "grype"}}}
+	h, store := newSBOMReevalRouter(scanner.Registry{artifact.TypeImage: {trivyLike, grypeLike}}, nil)
+	created := mustCreate(t, store, "alpine:3.19", artifact.TypeImage)
+	_, first := scanAndWait(t, h, store, created.ID)
+	if src := first.CVEFindings[0].Source; src != "grype, trivy" {
+		t.Fatalf("precondition: source = %q", src)
+	}
+	grypeLike.err = errors.New("grype OOM-killed")
+	grypeLike.findings = nil
+	_, second := scanAndWait(t, h, store, created.ID)
+	f := second.CVEFindings[0]
+	if f.Source != "grype, trivy" || f.SourceModes != "grype:image, trivy:image" {
+		t.Errorf("after grype failed: source=%q modes=%q, want grype kept", f.Source, f.SourceModes)
 	}
 }

@@ -508,59 +508,40 @@ func (h *handler) scanHoldingSlot(a *artifact.Artifact, scanners []scanner.Scann
 			blockedBuckets[b] = true
 		}
 	}
-	detectFixedFor := func(bucket string) bool {
-		// AN SBOM-ONLY ROUND MAY NEVER MARK ANYTHING FIXED.
-		//
-		// It runs one scanner -- grype against the stored SBOM -- and
-		// reports only what that finds. But the cve bucket it is
-		// merging into was built by whatever CVE_SCANNER selects, and
-		// with "both" (the deployment default here) most of it comes
-		// from trivy scanning the image filesystem directly. Measured
-		// on this project's own fleet: 35,195 of 46,728 open CVE
-		// findings are trivy-only, against 4,557 grype-only.
-		//
-		// With fix-detection on, every one of those trivy-only
-		// findings is absent from the re-evaluation's results and so
-		// gets marked "fixed" -- 75% of the bucket silently resolved,
-		// nightly, on every artifact. Even a grype-only deployment
-		// would lose findings, since image-mode grype and SBOM-mode
-		// grype do not match identically.
-		//
-		// This is the SAME rule blockedBuckets already encodes: a
-		// scanner that cannot honestly promise it would have reported
-		// everything in a bucket must not let that bucket conclude
-		// anything is resolved. The other four buckets express it by
-		// skipping the merge entirely (see the store.Update below);
-		// cve still needs merging -- that is how new CVEs and refreshed
-		// KEV/EPSS annotations land -- so it expresses it here instead.
-		//
-		// The cost is that a genuinely-fixed CVE stays open until the
-		// next FULL scan notices. That is the right trade: a stale
-		// "open" is visible and self-corrects, a wrong "fixed" is
-		// invisible and does not.
-		//
-		// PER-SOURCE OWNERSHIP IS NOT ENOUGH TO LIFT THIS, and the
-		// reason is in the sentence above about grype-only deployments.
-		// internal/artifact.RetainUnrunSources can keep a round from
-		// resolving a finding whose scanner did not RUN -- so with both
-		// tools re-evaluating, every finding's scanner has run and the
-		// obvious next step is to turn this on. It would still be
-		// wrong, because Source records WHICH TOOL, never WHICH MODE.
-		//
-		// The bucket was built by IMAGE-mode scans. This round is
-		// SBOM-mode. A finding image-mode trivy took from a binary the
-		// SBOM does not describe is absent from SBOM-mode trivy's
-		// report while "trivy" is on record as having re-checked it --
-		// so full scanner coverage would resolve it anyway. Fixing that
-		// means attributing findings by (tool, mode), which the Source
-		// column cannot express today and which no stored finding
-		// carries.
-		//
-		// So: both tools re-evaluate (grype's findings are refreshed
-		// rather than left to rot), and this still returns false.
-		if sbomOnly {
-			return false
+	// sbomRan is the (tool, mode) coverage RetainUnrunSources judges the
+	// sweep by: each scanner that FINISHED without error and names its
+	// tool. Never derived from the findings -- a clean run reports none,
+	// and that is exactly the run that may resolve something. A scanner
+	// without Kind() covers nothing.
+	sbomRan := map[string]bool{}
+	if sbomOnly {
+		for i, res := range results {
+			if k, ok := scanners[i].(scanner.ScanKind); ok && res.err == nil {
+				sbomRan[k.Kind()+":"+artifact.ModeSBOM] = true
+			}
 		}
+	}
+	detectFixedFor := func(bucket string) bool {
+		// AN SBOM-ONLY ROUND MAY ONLY RESOLVE WHAT IT RE-CHECKED IN ITS
+		// OWN MODE. It runs trivy/grype against the stored SBOM, but the
+		// cve bucket was built mostly by IMAGE-mode scans (measured on
+		// this fleet: 35,195 of 46,728 open findings trivy-only), and
+		// sbom-mode trivy legitimately misses what image-mode trivy took
+		// from binaries the SBOM does not describe. Fix-detection used
+		// to be off for this round entirely, so a genuinely-fixed CVE
+		// waited for the next full scan.
+		//
+		// It is on now because the cve merge below goes through
+		// RetainUnrunSources keyed on (tool, mode) (H-new-3): every open
+		// finding with a claim this round did not successfully re-check
+		// -- any image-mode claim, any claim by a scanner that failed,
+		// any legacy row (read as image-mode) -- is handed back as
+		// "still reported" and cannot resolve. Only a finding claimed
+		// solely by sbom-mode tools that all ran clean, and absent,
+		// resolves. The other buckets are skipped wholesale for this
+		// round (see the store.Update below), so this only ever governs
+		// cve. The design constraint is unchanged: a stale "open" is
+		// visible and self-corrects, a wrong "fixed" is invisible.
 		return !blockedBuckets[bucket]
 	}
 
@@ -627,6 +608,14 @@ func (h *handler) scanHoldingSlot(a *artifact.Artifact, scanners []scanner.Scann
 	// second secret-producing scanner is ever registered for the same
 	// type, this needs the same treatment the CVE bucket gets.
 	cveFindings = artifact.CoalesceSameIDSources(cveFindings)
+	// (tool, mode) attribution, H-new-3: this round vouches for its own
+	// mode only -- the artifact type it scanned, or "sbom" for the
+	// sweep. See Finding.SourceModes and RetainUnrunSources.
+	roundMode := string(a.Type)
+	if sbomOnly {
+		roundMode = artifact.ModeSBOM
+	}
+	cveFindings = artifact.StampSourceModes(cveFindings, roundMode)
 
 	// Enriched BEFORE the store.Update below, never inside its mutate
 	// closure. MemStore.Update holds a write lock for the duration of
@@ -724,7 +713,11 @@ func (h *handler) scanHoldingSlot(a *artifact.Artifact, scanners []scanner.Scann
 		}
 
 		reportedCVE := cveFindings
-		if sbomOnly {
+		// blockedBuckets["cve"] too (Q-1): a FULL round where a CVE
+		// scanner failed (grype OOM-killed) did not ask that scanner
+		// either, and was narrowing "grype, trivy" to "trivy" exactly
+		// the way the sweep used to.
+		if sbomOnly || blockedBuckets["cve"] {
 			// A partial round may not NARROW a finding's attribution.
 			// This one ran trivy against the stored SBOM and nothing
 			// else, so a finding grype also reports must keep saying
@@ -738,6 +731,9 @@ func (h *handler) scanHoldingSlot(a *artifact.Artifact, scanners []scanner.Scann
 			// below: a round that did not run a scanner may not draw
 			// conclusions on that scanner's behalf.
 			reportedCVE = artifact.CarrySourcesForward(art.CVEFindings, cveFindings)
+		}
+		if sbomOnly {
+			reportedCVE = artifact.RetainUnrunSources(art.CVEFindings, reportedCVE, sbomRan)
 		}
 		art.CVEFindings = artifact.MergeFindings(art.CVEFindings, reportedCVE, now, detectFixedFor("cve"), vex)
 		// Only overwrite when this scan actually produced errors. An

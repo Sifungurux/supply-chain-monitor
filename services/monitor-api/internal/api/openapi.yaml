@@ -1451,6 +1451,16 @@ components:
         source:
           type: string
           example: trivy
+        source_modes:
+          type: string
+          example: "grype:image, trivy:image, trivy:sbom"
+          description: >-
+            `source` with the mode each tool ran in (`tool:mode`, sorted,
+            comma-joined). The mode is the artifact type a scan covered,
+            or `sbom` for the nightly re-evaluation sweep. Recorded for
+            cve findings only; absent on older rows, which are read as
+            image-mode. The sweep may resolve a finding only when every
+            claim on it is a mode the sweep re-checked.
         status:
           type: string
           enum: [open, fixed, not_affected]

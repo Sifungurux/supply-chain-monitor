@@ -837,19 +837,19 @@ func TestRetainUnrunSources(t *testing.T) {
 			// trivy re-checked and dropped CVE-1, so CVE-1 may resolve.
 			// CVE-3 is also claimed by grype, which did not run.
 			name:     "trivy only",
-			ran:      ran("trivy"),
+			ran:      ran("trivy:image"),
 			retained: []string{"CVE-2", "CVE-3", "CVE-4"},
 		},
 		{
 			name:     "grype only",
-			ran:      ran("grype"),
+			ran:      ran("grype:image"),
 			retained: []string{"CVE-1", "CVE-3", "CVE-4"},
 		},
 		{
 			// Full coverage: everything attributed may resolve. CVE-4
 			// still cannot -- nothing establishes who would re-report it.
 			name:     "both",
-			ran:      ran("grype", "trivy"),
+			ran:      ran("grype:image", "trivy:image"),
 			retained: []string{"CVE-4"},
 		},
 	} {
@@ -872,7 +872,7 @@ func TestRetainUnrunSources(t *testing.T) {
 
 	t.Run("a re-reported finding is not duplicated", func(t *testing.T) {
 		reported := []artifact.Finding{{ID: "CVE-3", Source: "grype, trivy"}}
-		got := artifact.RetainUnrunSources(existing, reported, ran("trivy"))
+		got := artifact.RetainUnrunSources(existing, reported, ran("trivy:image"))
 		n := 0
 		for _, f := range got {
 			if f.ID == "CVE-3" {
@@ -890,7 +890,7 @@ func TestRetainUnrunSources(t *testing.T) {
 			ID: "CVE-9", Source: "grype", Status: artifact.FindingStatusOpen,
 			FirstSeenAt: seen, Justification: "assessed",
 		}}
-		got := artifact.RetainUnrunSources(stored, nil, ran("trivy"))
+		got := artifact.RetainUnrunSources(stored, nil, ran("trivy:image"))
 		if len(got) != 1 {
 			t.Fatalf("got %d findings, want 1", len(got))
 		}
@@ -919,7 +919,7 @@ func TestRetainUnrunSources_ComposedWithMergeFindings(t *testing.T) {
 	}
 	// trivy re-ran and reported nothing: CVE-1 is genuinely gone as far
 	// as trivy is concerned. grype did not run at all.
-	ranTrivy := map[string]bool{"trivy": true}
+	ranTrivy := map[string]bool{"trivy:image": true} // legacy rows read as image-mode
 
 	merged := artifact.MergeFindings(existing,
 		artifact.RetainUnrunSources(existing, nil, ranTrivy), now, true, nil)
@@ -946,5 +946,90 @@ func TestRetainUnrunSources_ComposedWithMergeFindings(t *testing.T) {
 		if f.Status != artifact.FindingStatusOpen {
 			t.Errorf("%s = %q with empty coverage, want open -- a round that covered nothing may resolve nothing", f.ID, f.Status)
 		}
+	}
+}
+
+// H-new-3: (tool, mode) attribution, driven through the exact sbom-sweep
+// sequence scan.go runs: Stamp -> CarrySourcesForward -> RetainUnrunSources
+// -> MergeFindings with fix-detection on. The failure direction that must
+// never happen is a wrong "fixed".
+func sbomSweep(existing, reported []artifact.Finding, ran map[string]bool, now time.Time) map[string]artifact.Finding {
+	rep := artifact.StampSourceModes(reported, artifact.ModeSBOM)
+	rep = artifact.CarrySourcesForward(existing, rep)
+	rep = artifact.RetainUnrunSources(existing, rep, ran)
+	out := map[string]artifact.Finding{}
+	for _, f := range artifact.MergeFindings(existing, rep, now, true, nil) {
+		out[f.ID] = f
+	}
+	return out
+}
+
+func TestSourceModes_SBOMSweep(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	seen := now.Add(-48 * time.Hour)
+	resolved := now.Add(-24 * time.Hour)
+	bothRan := map[string]bool{"trivy:sbom": true, "grype:sbom": true}
+	open := func(id, src, modes string) artifact.Finding {
+		return artifact.Finding{ID: id, Source: src, SourceModes: modes, Status: artifact.FindingStatusOpen, FirstSeenAt: seen}
+	}
+	existing := []artifact.Finding{
+		open("IMG-ONLY", "trivy", "trivy:image"),         // image-mode only, absent from the sweep
+		open("SBOM-ONLY", "trivy", "trivy:sbom"),         // a previous sweep's finding, now gone
+		open("BOTH", "trivy", "trivy:image, trivy:sbom"), // seen in both modes, now absent
+		open("LEGACY", "grype, trivy", ""),               // pre-migration row: image-mode
+		open("GRYPE-SBOM", "grype", "grype:sbom"),        // grype failed this round
+		open("STILL", "trivy", "trivy:image"),            // re-reported by the sweep
+		{ID: "WAS-FIXED", Source: "trivy", SourceModes: "trivy:image", Status: artifact.FindingStatusFixed, FirstSeenAt: seen, ResolvedAt: &resolved},
+		{ID: "VEXED", Source: "trivy", SourceModes: "trivy:image", Status: artifact.FindingStatusNotAffected, Justification: "component_not_present", FirstSeenAt: seen, ResolvedAt: &resolved},
+	}
+	reported := []artifact.Finding{{ID: "STILL", Source: "trivy"}, {ID: "NEW", Source: "trivy"}}
+	got := sbomSweep(existing, reported, map[string]bool{"trivy:sbom": true}, now) // grype failed
+
+	want := map[string]string{
+		"IMG-ONLY":   artifact.FindingStatusOpen,  // sbom-mode trivy cannot vouch for image-mode trivy
+		"SBOM-ONLY":  artifact.FindingStatusFixed, // sbom-mode trivy re-checked the same SBOM and it is gone
+		"BOTH":       artifact.FindingStatusOpen,  // the image-mode claim was never re-checked
+		"LEGACY":     artifact.FindingStatusOpen,  // empty modes read as image, never as sbom
+		"GRYPE-SBOM": artifact.FindingStatusOpen,  // its scanner failed: not in ran
+		"STILL":      artifact.FindingStatusOpen,
+		"NEW":        artifact.FindingStatusOpen,
+		"WAS-FIXED":  artifact.FindingStatusFixed,       // NOT reopened
+		"VEXED":      artifact.FindingStatusNotAffected, // NOT reopened
+	}
+	for id, st := range want {
+		if got[id].Status != st {
+			t.Errorf("%s = %q, want %q", id, got[id].Status, st)
+		}
+	}
+	if r := got["WAS-FIXED"].ResolvedAt; r == nil || !r.Equal(resolved) {
+		t.Errorf("WAS-FIXED ResolvedAt = %v, want the original %v", r, resolved)
+	}
+	if got["VEXED"].Justification != "component_not_present" {
+		t.Errorf("VEXED lost its justification: %+v", got["VEXED"])
+	}
+	// A re-reported image finding gains the sbom claim and KEEPS the image one.
+	if m := got["STILL"].SourceModes; m != "trivy:image, trivy:sbom" {
+		t.Errorf("STILL modes = %q, want the union", m)
+	}
+	if m := got["NEW"].SourceModes; m != "trivy:sbom" {
+		t.Errorf("NEW modes = %q, want trivy:sbom", m)
+	}
+
+	// The legacy trap: "" + a reported trivy:sbom must not carry forward
+	// as sbom-only, or the NEXT sweep resolves it.
+	next := sbomSweep([]artifact.Finding{got["LEGACY"]}, nil, bothRan, now.Add(24*time.Hour))
+	if next["LEGACY"].Status != artifact.FindingStatusOpen {
+		t.Errorf("a legacy finding resolved on a later sweep: %+v", next["LEGACY"])
+	}
+	reReported := sbomSweep([]artifact.Finding{open("L2", "trivy", "")}, []artifact.Finding{{ID: "L2", Source: "trivy"}}, bothRan, now)
+	if m := reReported["L2"].SourceModes; m != "trivy:image, trivy:sbom" {
+		t.Errorf("legacy row re-reported by a sweep = %q, want image kept", m)
+	}
+}
+
+func TestStampSourceModes_ReplacesCallerSuppliedModes(t *testing.T) {
+	got := artifact.StampSourceModes([]artifact.Finding{{ID: "X", Source: "grype, trivy", SourceModes: "evil:sbom"}}, "image")
+	if got[0].SourceModes != "grype:image, trivy:image" {
+		t.Fatalf("modes = %q", got[0].SourceModes)
 	}
 }
