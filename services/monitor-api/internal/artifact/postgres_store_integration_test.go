@@ -2676,13 +2676,20 @@ func TestPostgresStore_LastScanIncompleteRoundTripAndBackfill(t *testing.T) {
 	partial := mk("incomplete-partial:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &at })
 	swept := mk("incomplete-swept:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &later })
 	recovered := mk("incomplete-recovered:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &before })
+	// A findings submission moved last_scan_at past these two's failures.
+	failed := mk("incomplete-failed:1", func(a *artifact.Artifact) {
+		a.LastScanAt, a.LastScanErrorAt, a.Status = &at, &before, artifact.StatusFailed
+	})
+	reason := mk("incomplete-reason:1", func(a *artifact.Artifact) {
+		a.LastScanAt, a.LastScanErrorAt, a.LastScanFailureReason = &at, &before, "timeout"
+	})
 
 	// A database from before the column existed.
 	if _, err := admin.Exec(ctx, `ALTER TABLE artifacts DROP COLUMN last_scan_incomplete`); err != nil {
 		t.Fatal(err)
 	}
 	s2 := newTestPostgresStore(t)
-	for id, want := range map[string]bool{partial: true, swept: true, recovered: false} {
+	for id, want := range map[string]bool{partial: true, swept: true, failed: true, reason: true, recovered: false} {
 		if got := get(s2, id); got.LastScanIncomplete != want {
 			t.Errorf("backfill %s: LastScanIncomplete = %v, want %v", got.Ref, got.LastScanIncomplete, want)
 		}

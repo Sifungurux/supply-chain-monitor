@@ -63,7 +63,7 @@ Details are in the Phase C sections below.
 - CI keys that upload SBOMs now need `results:write`.
 - After upgrade, artifacts whose latest full scan was partial fail `requireScanWithinDays` (C1-6). The one-time backfill also flags rows whose last sbom sweep failed.
   - A rescan clears it only if the failure was transient. An artifact whose scanner fails every round now fails the rule permanently, by intent.
-  - Before anything gates on `/policy`, size it on the rack: `select count(*) filter (where last_scan_error_at = last_scan_at), count(*) filter (where last_scan_error_at > last_scan_at) from artifacts;`
+  - Before anything gates on `/policy`, size it on the rack: `select count(*) from artifacts where last_scan_error_at >= last_scan_at or status = 'failed' or last_scan_failure_reason <> '';`
   - On dev: 1 of 16 flagged (a misregistered chart).
   - The trivy-401-on-mirrored-refs issue reports "scanned" with no error, so this flag does not catch that coverage loss either.
 - Residual: a policy WITHOUT `requireScanWithinDays` still passes on a partial scan (deliberately scoped; see C1-6).

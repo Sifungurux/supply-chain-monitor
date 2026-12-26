@@ -95,15 +95,19 @@ var schemaStatements = []string{
 	// as incomplete until their next full scan clears them. Not re-run
 	// on later starts, where it would re-flag rows a clean full scan
 	// had since cleared.
-	// ponytail: a findings submission also moves last_scan_at, so a row
-	// it moved past a partial scan's error_at backfills as complete.
-	// Rare (one-bucket CI uploads); a nullable "unknown" state is the
-	// upgrade if it matters.
+	// A findings submission also moves last_scan_at, possibly past the
+	// error, so a failed status or failure reason counts too: a clean
+	// full scan resets both.
+	// ponytail: a PARTIAL failure sets neither, so one hidden by a later
+	// submission still backfills as complete until its next full scan.
+	// error_at alone can't be used: it is never cleared, so it would
+	// flag every recovered artifact.
 	`DO $$ BEGIN
 		IF NOT EXISTS (SELECT 1 FROM information_schema.columns
 			WHERE table_schema = current_schema() AND table_name = 'artifacts' AND column_name = 'last_scan_incomplete') THEN
 			ALTER TABLE artifacts ADD COLUMN last_scan_incomplete BOOLEAN NOT NULL DEFAULT false;
-			UPDATE artifacts SET last_scan_incomplete = true WHERE last_scan_error_at >= last_scan_at;
+			UPDATE artifacts SET last_scan_incomplete = true
+				WHERE last_scan_error_at >= last_scan_at OR status = 'failed' OR last_scan_failure_reason <> '';
 		END IF;
 	-- migrate() takes no lock: a second replica that passed the check
 	-- waits on the first's ALTER, then finds the column (and the
