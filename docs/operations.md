@@ -205,46 +205,35 @@ make port-forward     # in one terminal
 make test-artifact    # in another — registers a test image artifact
 ```
 
-Or skip port-forwarding:
+Or skip port-forwarding by publishing the API on purpose
+(`monitorApi.service.type=NodePort`; it is ClusterIP by default, so the
+whole API is not on every node unless you ask):
 
 - **colima**: `create-cluster.sh` prints a VM address (from `--network-address`) —
-  `curl <vm-address>:30300/healthz`, dashboard at `http://<vm-address>:30301`.
+  `curl --cacert scm-ca.crt --resolve localhost:30300:<vm-address> https://localhost:30300/healthz`.
 - **podman**: k3d's config maps the NodePorts straight to localhost —
-  `curl localhost:30300/healthz`, dashboard at `http://localhost:30301`.
+  `curl --cacert scm-ca.crt https://localhost:30300/healthz`.
+
+(`make ca-cert` writes `scm-ca.crt`; see [In-cluster TLS for the
+API](#in-cluster-tls-for-the-api). With `monitorApi.tls.enabled=false`
+it is plain `http://`.)
 
 ## Dashboard
 
-`http://<vm-address-or-localhost>:30301` — a static page (nginx + a
-ConfigMap, no build step, no framework) that talks to `monitor-api`
-directly from the browser: an artifact table (ref, type, status,
-pipeline stage, CVE/malware counts), a pipeline-stage strip showing how
-many artifacts are at each stage, a form to register new artifacts, and
-a per-row "Details" expando with stage history and full finding lists.
-It polls the API every 10s and has a "Scan" button per row.
+`kubectl -n supply-chain-monitor port-forward svc/scm-dashboard 8081:80`
+then `http://localhost:8081`, or through the Gateway. It is a static page
+(nginx + a ConfigMap, no build step, no framework): an artifact table
+(ref, type, status, pipeline stage, CVE/malware counts), a
+pipeline-stage strip, a form to register new artifacts, and a per-row
+"Details" expando with stage history and full finding lists. It polls
+every 10s and has a "Scan" button per row (with `dashboard.allowWrites`).
 
-The API address it talks to defaults to the same host the dashboard
-itself was loaded from, on port 30300 (the API's NodePort) — so it
-self-adapts whether you opened the dashboard via `localhost` (podman)
-or a Colima VM address, with no manual step. It's still editable (and
-remembered) in the page if you need a different address, e.g. a
-non-default NodePort.
-
-*(Earlier versions of this dashboard hardcoded `http://localhost:30300`
-as the default, which silently broke on the colima runtime — NodePorts
-there are never reachable via `localhost` at all. If artifacts aren't
-showing up and the status line at the top reads "Couldn't reach...",
-that's almost certainly a stale default; the fix above self-corrects,
-but double check the API field if you're on an old build.)*
-
-This only works because `monitor-api` sends permissive CORS headers
-(`Access-Control-Allow-Origin: *`) so the browser can call it from a
-different origin/port. Every request still needs the API key (see
-Authentication below), but you shouldn't need to paste one in
-yourself — a fresh `make deploy` pre-configures the dashboard with a
-working key automatically (see "Auto-configured API address/key"
-below). The "API"/"Key" fields are still there and still editable (and
-remembered in `localStorage`) for pointing this one browser tab
-somewhere else temporarily.
+It calls the API on its **own origin**, at `/dash-api/`. The dashboard's
+nginx proxies that to monitor-api server-side, verifies monitor-api's
+certificate, and attaches the dashboard's API key itself, so the browser
+never holds a key and no CORS is involved. That is also why the API
+Service can stay ClusterIP. The "API"/"Key" fields in the page exist
+only for pointing one tab at an API elsewhere, with a key of its own.
 
 To edit the dashboard: change `dashboard/index.html`, copy it into the
 dashboard chart (Helm's `.Files.Get` can only read files inside the
@@ -323,7 +312,7 @@ is anything but local and throwaway, the same caveat as
 missing `Bearer ` prefix gets a `401`.
 
 ```bash
-curl -s localhost:8080/api/v1/artifacts \
+curl -s https://localhost:8080/api/v1/artifacts \
   -H "Authorization: Bearer $API_KEY"
 ```
 
@@ -335,7 +324,7 @@ is 200 (a larger `limit` is a `400`, not a silent clamp), and
 `?status=` / `?type=` narrow the set server-side:
 
 ```bash
-curl -s "localhost:8080/api/v1/artifacts?limit=100&offset=100&status=scanned&type=image" \
+curl -s "https://localhost:8080/api/v1/artifacts?limit=100&offset=100&status=scanned&type=image" \
   -H "Authorization: Bearer $API_KEY"
 ```
 
@@ -378,9 +367,9 @@ someone typed the wrong scheme. 308 rather than 301 deliberately: 308
 requires the method and body to be preserved, while 301 lets a client
 turn a POST into a GET and silently drop the body of a write.
 
-This only affects traffic through the **Gateway**, which routes to the
-dashboard. `monitor-api`'s NodePort (30300) and the dashboard's (30301)
-are direct and unaffected.
+This only affects traffic through the **Gateway**. monitor-api's and the
+dashboard's NodePorts (30300/30301, when published; both are ClusterIP
+by default) are direct and unaffected.
 
 **`redirectPort` is the port a client dials (30443), not
 `listenerPort` (8443).** They mean opposite things: a listener names
@@ -410,10 +399,55 @@ in. Terminating TLS in front of the dashboard alone encrypted its HTML
 and left the token in cleartext, which was the whole thing TLS was
 added to fix.
 
-`monitor-api`'s direct NodePort (30300) still works and is still plain
-HTTP — an additional path in, not a replacement. A page loaded from the
-dashboard's own NodePort (30301) reaches the API there, because that
-nginx serves static files and proxies nothing.
+`monitor-api`'s own NodePort (30300) exists only with
+`monitorApi.service.type=NodePort`; the default is ClusterIP. Where it is
+published it speaks **HTTPS** (next section) from the release's private
+CA, as an additional path in, not a replacement.
+
+### In-cluster TLS for the API
+
+`monitorApi.tls.enabled` is **on by default** (since 2026-12-25; S-5's
+first slice). monitor-api serves HTTPS on 8080 with a cert-manager
+certificate from the chart's private CA (`scm-ca-tls`), and every
+in-cluster caller switches scheme with it: the dashboard proxy (verified
+with `proxy_ssl_verify on`), both sweep CronJobs, the scan workers'
+document upload and download, and the ServiceMonitor. Those hops carry
+the dashboard key, the sweep keys and the per-Job scan tokens.
+
+- **The Gateway route keeps working** because the chart also renders a
+  `BackendTLSPolicy` (`templates/gateway/backendtlspolicy-api.yaml`).
+  Without one, a Gateway talks plaintext to an HTTPS backend: `/api`
+  returns 400 (Traefik) or 503 (Envoy Gateway) while every status
+  reports healthy. The policy references the CA **Secret**. Gateway API
+  calls a Secret reference implementation-specific (ConfigMap is core).
+  It is verified on Traefik 3. On another controller, check
+  `kubectl -n supply-chain-monitor get backendtlspolicy scm-monitor-api -o yaml`
+  for `ResolvedRefs=True`.
+- **Host-side callers need the CA.** The certificate names `localhost`
+  and `127.0.0.1`, so both `make port-forward` and the NodePort verify:
+
+  ```bash
+  make ca-cert                                   # writes ./scm-ca.crt
+  export CURL_CA_BUNDLE=$PWD/scm-ca.crt          # curl honours it natively
+  curl https://localhost:8080/healthz            # after make port-forward
+  ```
+
+  `make test-artifact`, `cluster/rescan-before.sh` and
+  `cluster/load-test-clamav.sh` default to `https://localhost:8080`.
+- **Needs cert-manager.** The CA exists whenever gateway, registry or
+  Postgres TLS is on (all three are by default). On a cluster without
+  cert-manager, turn all four off, including
+  `monitorApi.tls.enabled=false`. With only the first three off, the
+  chart fails to render and its message names this opt-out.
+
+**Upgrading an existing install flips it.** A release that never set
+`monitorApi.tls.enabled` goes from HTTP to HTTPS on the next upgrade.
+Everything the chart deploys follows automatically. What does not
+follow is anything **outside** the chart that calls monitor-api over
+`http://`: scripts against the NodePort or a port-forward, a Prometheus
+not using the chart's ServiceMonitor, or a CI job. Point those at
+`https://` with the CA, or pin `monitorApi.tls.enabled: false` until
+they are ready.
 
 **Reaching HTTPS from your host needs two things this chart does not
 control:**
@@ -546,20 +580,24 @@ spoofing TCP.
 
 | socket peer | `X-Forwarded-For` | bucketed on |
 |---|---|---|
-| trusted CIDR | present | the header's first value |
-| trusted CIDR | absent | socket address |
-| **not** trusted | present (forged) | **socket address** — header ignored |
-| any (setting empty) | present | the header's first value |
+| trusted CIDR | present | the **rightmost hop that is not itself trusted** |
+| trusted CIDR | absent, or a non-address hop reached first | socket address |
+| **not** trusted | present (forged) | **socket address**, header ignored |
+| any (setting empty) | anything | **socket address**, header ignored |
 
-Empty preserves the original behaviour exactly, so enabling this is
-opt-in; an unconfigured deployment is unchanged, and `monitor-api`
-**warns at startup** when it is unset.
-
-**Be clear-eyed about the default.** It inherits
-`networkPolicy.nodeCIDRs` (RFC1918), which covers every in-cluster pod
-— not just the ingress controller. That stops forgery from outside the
-cluster; it does **not** stop a compromised pod inside it. Narrow the
-value to the ingress controller's actual pod CIDR to close that.
+**Read from the right (S-6, 2026-12-25).** Each proxy *appends* the
+address it saw, so the right end of the header is what this
+deployment's proxies wrote and the left end is whatever the client sent.
+Before S-6 the throttle took the first value. Envoy (the rack's gateway)
+passes a client's own `X-Forwarded-For` through and appends to it, so a
+client could pick its own bucket per request even through a trusted
+proxy. An **empty setting now trusts no proxy** (it used to trust every
+peer), and the chart's default **is** empty (it used to inherit the
+node CIDRs, all of RFC1918, which made every LAN client a "proxy").
+Keying every Gateway caller on the gateway pod is cheap here, because
+the throttle only ever sees failed authentications: a valid key is
+never throttled. Set `monitorApi.trustedProxyCIDRs` to the gateway's own
+pod range only if you want per-client buckets behind it.
 
 **It is still a speed bump, not a security boundary.** What protects
 the API is that keys are 32 bytes of entropy compared in constant time;
@@ -642,7 +680,7 @@ trail — read volume belongs in `/metrics`, where it already is.
 | `scan` | `POST /artifacts/{id}/scan` — asking for a scan, nothing else |
 | `results:write` | submitting results: findings, per-artifact VEX, fleet VEX |
 | `stage:write` | `POST /artifacts/{id}/stage` |
-| `documents:write` | uploading SBOM/SARIF documents |
+| `documents:write` | uploading SBOM/SARIF documents. Replacing an **SBOM** also needs `results:write`: the nightly re-evaluation resolves findings against the stored SBOM, so swapping it is a results-affecting act. Scan-worker uploads use a per-Job token and are unaffected |
 | `admin` | implies every scope; required alone for delete, maintainer and risk acceptance |
 
 A denial is **403, not 401** — the credential is valid and identified,
@@ -714,6 +752,17 @@ make check-live-secrets CONTEXT=other-cluster    # any other
 
 Run it against **every cluster that has ever had this chart installed** —
 a credential is only rotated where it was actually rotated.
+
+**It has been watched to fail** (2026-12-25, on the k3d dev cluster).
+`ALTER ROLE monitor_api PASSWORD 'changeme123'` plus the leaked key added
+to `monitorApi.apiKeys` turned it into `FAIL` on both checks (exit 1).
+Reverting both returned it to `PASS`. To rehearse it yourself, do the same
+on a throwaway cluster, then put the real password back with the
+`ALTER ROLE` step that `cluster/chart-secrets.sh` prints. Exit codes:
+`0` pass, `1` a leaked credential works, `2` inconclusive. Treat `2` as a
+failure, not a pass. Each check retries connection-level failures for a
+few seconds, because a fresh pod is rejected until the CNI programs its
+NetworkPolicy, but it never retries an authentication verdict.
 
 This exists because rotating is not the same as having rotated, and
 Postgres has a failure mode that makes the difference invisible. It reads
@@ -816,31 +865,31 @@ Example flow:
 AUTH=(-H "Authorization: Bearer $API_KEY")
 
 # register a container image artifact
-curl -s -X POST localhost:8080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"alpine:3.19","type":"image"}'
 # => {"id":"...", "ref":"alpine:3.19", "type":"image", "status":"registered", ...}
 
 # tell the monitor it just left the "build" stage of your pipeline
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/stage "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/stage "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"stage":"build","note":"CI job #482"}'
 
 # scan it: for type=image this runs Trivy (CVEs) *and* unpacker+ClamAV
 # (malware) and merges both into the same artifact
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/scan "${AUTH[@]}"
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/scan "${AUTH[@]}"
 
 # check results -- cve_findings from trivy, malware_findings from clamav,
 # misconfiguration_findings/secret_findings/other_findings from parsed
 # SARIF, classified per-result (see "SBOM and SARIF scanning" below)
-curl -s localhost:8080/api/v1/artifacts/<id> "${AUTH[@]}"
+curl -s https://localhost:8080/api/v1/artifacts/<id> "${AUTH[@]}"
 
 # search findings by id or title when you don't have the exact id
-curl -s "${AUTH[@]}" --get --data-urlencode 'q=log4j' localhost:8080/api/v1/findings
+curl -s "${AUTH[@]}" --get --data-urlencode 'q=log4j' https://localhost:8080/api/v1/findings
 
 # find every artifact still affected by a given finding (e.g. after a
 # fix ships, confirm nothing registered still carries this CVE)
-curl -s localhost:8080/api/v1/findings/CVE-2024-1234/artifacts "${AUTH[@]}"
+curl -s https://localhost:8080/api/v1/findings/CVE-2024-1234/artifacts "${AUTH[@]}"
 ```
 
 ### Registering many artifacts at once
@@ -864,7 +913,7 @@ never comparable. Official images are mirrored at
 for the same reason.
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts/bulk "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/bulk "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d @testdata/bulk-test-images.json
 # => {"created":100,"failed":0,"duplicates":0,"results":[{"ref":"alpine:3.19","type":"image","artifact":{...}}, ...]}
@@ -883,7 +932,7 @@ artifact into `scm-registry` and points the artifact at the copy, keeping
 the ref you registered as `source_ref`:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"ghcr.io/acme/checkout:2.4.1","type":"image"}'
 # => {"id":"...",
@@ -947,7 +996,7 @@ just an exact repeated ref string.
 `POST /api/v1/artifacts` returns `409 Conflict` for a genuine duplicate:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"alpine:latest","type":"image"}'
 # => {"error":"an artifact with this digest is already registered", "digest":"sha256:...",
@@ -1124,11 +1173,11 @@ every scanner failed:
 
 ```bash
 curl -s -o /dev/null -w '%{http_code} %header{Location}\n' \
-  -X POST localhost:8080/api/v1/artifacts/$ID/scan \
+  -X POST https://localhost:8080/api/v1/artifacts/$ID/scan \
   -H "Authorization: Bearer $API_KEY"
 # 202 /api/v1/artifacts/8f14e45fceea167a
 
-curl -s localhost:8080/api/v1/artifacts/$ID \
+curl -s https://localhost:8080/api/v1/artifacts/$ID \
   -H "Authorization: Bearer $API_KEY" | jq -r .status
 # scanning  ... then: scanned
 ```
@@ -1174,6 +1223,12 @@ It needs no API key: it reports *process* state only, never fleet data
 (that's `/api/v1/stats`, which does need the key), and it never queries
 the database — a scrape endpoint that did would fail exactly when the
 database is down.
+
+`monitorApi.metricsToken` puts it behind its own bearer token, which the
+ServiceMonitor then presents. It is optional while the API Service is
+ClusterIP, and **required once the API is published**: with
+`monitorApi.service.type` other than ClusterIP the chart refuses to
+render without it (S-6). The Gateway never routes `/metrics`.
 
 Set `monitorApi.serviceMonitor.enabled=true` to have a Prometheus
 Operator scrape it. Off by default because `ServiceMonitor` is a CRD:
@@ -1373,7 +1428,7 @@ either indefinitely — and every artifact costs a row, its findings, its
 stage history, and a share of every list the dashboard polls every 10s.
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"alpine:3.19","type":"image"}'
 # => 403 {"error":"artifact limit reached (500) -- delete artifacts to free
@@ -1477,7 +1532,7 @@ naming which cap refused so an operator knows which knob to turn.
 
 ```bash
 curl -s -o /dev/null -w '%{http_code} %header{Retry-After}\n' \
-  -X POST localhost:8080/api/v1/artifacts/$ID/scan \
+  -X POST https://localhost:8080/api/v1/artifacts/$ID/scan \
   -H "Authorization: Bearer $API_KEY"
 # 429 10
 ```
@@ -1501,7 +1556,7 @@ happens -- and a mismatch (or an unresolvable ref) no longer refuses
 registration. The artifact is still created, just with `"unsafe": true`:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"alpine:3.19","type":"image","expected_digest":"sha256:claimed..."}'
 # resolved digest doesn't match "sha256:claimed..." ->
@@ -1531,7 +1586,7 @@ scan-worker Jobs are covered too. Refused with a `400`:
   unspecified address.
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"169.254.169.254/latest/meta-data:1","type":"image"}'
 # {"error":"ref host \"169.254.169.254\" resolves to a link-local address -- refused (set REF_HOST_ALLOWLIST to permit it)"}
@@ -1562,7 +1617,7 @@ a SAST tool run in CI -- and you just want to record the result,
 with no fetch or re-scan of `ref` involved at all:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/findings "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/findings "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{
     "bucket": "malware",
@@ -1669,7 +1724,7 @@ valid OpenVEX for other tools:
 to a Dockerfile or produced by `vexctl create` looks like:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   --data-binary @vex.json
 ```
@@ -1679,7 +1734,7 @@ body, so a one-off assessment can go inline, and a generator can pipe
 straight in:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"statements":[{"vulnerability":{"name":"CVE-2024-1234"},
        "status":"not_affected","justification":"component_not_present"}]}'
@@ -1687,7 +1742,7 @@ curl -s -X POST localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
 # anything that writes an OpenVEX document to stdout (vexctl, a build
 # step, jq) can pipe straight in -- see vexctl's own docs for its flags
 vexctl create <args> \
-  | curl -s -X POST localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
+  | curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
       -H 'Content-Type: application/json' --data-binary @-
 ```
 
@@ -1748,7 +1803,7 @@ open until something merges it.
 
 ```bash
 # the finding itself
-curl -s "${AUTH[@]}" localhost:8080/api/v1/artifacts/<id> \
+curl -s "${AUTH[@]}" https://localhost:8080/api/v1/artifacts/<id> \
   | jq '.cve_findings[] | select(.status == "not_affected")
         | {id, status, justification}'
 ```
@@ -1764,7 +1819,7 @@ vulnerability and it reopens immediately, on the same upload path that
 applies one:
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/vex "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"statements":[{"vulnerability":{"name":"CVE-2024-1234"},"status":"affected"}]}'
 ```
@@ -1895,7 +1950,7 @@ kubectl -n supply-chain-monitor create secret generic scm-sigstore-root \
 
 **These are cosign v3 mechanisms, and that matters.** v2's
 `--fulcio-url`/`--rekor-url` flags were **removed** from `cosign verify` —
-checked against the v3.1.3 binary, not assumed. Configuring endpoints
+checked against the v3.1.3 binary and re-checked on v3.1.7, not assumed. Configuring endpoints
 that way would be silently ignored, verification would fall back to the
 public root, and it would still report a pass. Every finding names which
 Sigstore judged it (`public Sigstore` / `private Sigstore, trusted root …`)
@@ -2039,7 +2094,7 @@ Check what you are about to gate before turning it on:
 
 ```bash
 curl -s -H "Authorization: Bearer $SCM_API_KEY" \
-  "http://localhost:30300/api/v1/artifacts?limit=500" \
+  "https://localhost:8080/api/v1/artifacts?limit=500" \
   | jq -r '.artifacts[] | select(.type=="image") | .provenance // "(never checked)"' \
   | sort | uniq -c | sort -rn
 ```
@@ -2064,7 +2119,7 @@ or `refPrefixes` having been narrowed — not anything about the artifacts.
 
 ```bash
 curl -s -H "Authorization: Bearer $SCM_API_KEY" \
-  http://localhost:30300/api/v1/artifacts/$ARTIFACT_ID/policy
+  https://localhost:8080/api/v1/artifacts/$ARTIFACT_ID/policy
 ```
 
 ```json
@@ -2084,7 +2139,7 @@ As a build step that fails on a violation and prints why:
 
 ```bash
 policy=$(curl -sf -H "Authorization: Bearer $SCM_API_KEY" \
-  "http://localhost:30300/api/v1/artifacts/$ARTIFACT_ID/policy") || {
+  "https://localhost:8080/api/v1/artifacts/$ARTIFACT_ID/policy") || {
     echo "could not reach the policy endpoint" >&2; exit 2; }
 
 if [ "$(printf '%s' "$policy" | jq -r .pass)" != "true" ]; then
@@ -2129,7 +2184,7 @@ component search does:
 ```bash
 # 1. which ids exist, and where's the weight?
 curl -s "${AUTH[@]}" --get --data-urlencode 'q=log4j' \
-  localhost:8080/api/v1/findings
+  https://localhost:8080/api/v1/findings
 ```
 ```json
 { "total": 2, "findings": [
@@ -2140,7 +2195,7 @@ curl -s "${AUTH[@]}" --get --data-urlencode 'q=log4j' \
 ```
 ```bash
 # 2. exactly which artifacts are still affected by the one you meant
-curl -s "${AUTH[@]}" localhost:8080/api/v1/findings/CVE-2021-44228/artifacts
+curl -s "${AUTH[@]}" https://localhost:8080/api/v1/findings/CVE-2021-44228/artifacts
 ```
 
 `q` matches a substring of the finding id *or* its title,
@@ -2204,6 +2259,38 @@ and `file`:
      classification existed — this only ever adds precision, it never
      drops a finding.
 
+### SBOM conformance: CISA 2026 minimum elements
+
+Every image scan generates a CycloneDX SBOM (`trivy convert` of the scan's
+own report) and stores it as the artifact's `sbom` document. Before upload,
+`scanner.EnrichCycloneDX` adds what trivy leaves out and this service can
+truthfully supply. Documents in storage are never rewritten, so an SBOM
+generated before this change stays as it was until the next full scan. The
+check is `TestEnrichCycloneDX_MeetsCISAMinimumElements`
+(`internal/scanner/sbom_cisa_test.go`), run against a real trivy 0.77
+document. Status against **CISA's 2026 SBOM minimum elements** (the July
+2026 update to the 2021 NTIA list):
+
+| Element | Status | Where it comes from |
+|---|---|---|
+| Format name and version | met | `bomFormat` / `specVersion` (CycloneDX 1.7) |
+| SBOM version / serial number | met | `version`, `serialNumber` (trivy) |
+| Timestamp | met | `metadata.timestamp` (trivy) |
+| Tool name and version | met | `metadata.tools.components`: trivy (trivy) **and** `supply-chain-monitor@<build sha>` (added) |
+| Generation context | met | `metadata.lifecycles: [{phase: post-build}]` (added; every SBOM here is derived from a built image) |
+| Component name, version, supplier | met | trivy, per package |
+| Machine-processable identifier | met for packages | `purl` per package; trivy's single `operating-system` component carries none |
+| Component hash and algorithm | met for packages | `hashes` per package; not on the `operating-system` component |
+| License | met where known | `licenses` per package, as the package metadata declares it |
+| Dependency relationships / transitive coverage | met as far as trivy sees | `dependencies`; a binary the image doesn't record in a package database is not described (the same reason sbom-mode and image-mode scans differ) |
+| SBOM author | **not met** | trivy and this service are recorded as *tools*. No author entity is claimed, because nothing here can truthfully name the organisation responsible for the image |
+| SBOM signature | **not met** | the document is stored, not signed. The chart's cosign machinery could sign it as an OCI referrer of the image; not built yet |
+
+Cite it as "conforms to the CISA 2026 SBOM minimum elements except author
+and signature" for SBOMs generated after this change. A document uploaded
+through `POST .../documents/sbom` is stored exactly as uploaded and is
+never enriched.
+
 ### Searching by component: which images ship this package?
 
 An SBOM answers "what is in this artifact". Stored as a document, that
@@ -2235,7 +2322,7 @@ vendor-supplied document), upload it yourself:
 curl -s -X POST "${AUTH[@]}" \
   -H 'Content-Type: application/vnd.cyclonedx+json' \
   --data-binary @sbom.json \
-  localhost:8080/api/v1/artifacts/<id>/documents/sbom
+  https://localhost:8080/api/v1/artifacts/<id>/documents/sbom
 ```
 
 CycloneDX and SPDX are both read, and in JSON only. They're told apart
@@ -2252,7 +2339,7 @@ dependencies as nesting rather than a flat list.
 ```bash
 # 1. which openssl packages actually exist, and where's the weight?
 curl -s "${AUTH[@]}" --get --data-urlencode 'q=openssl' \
-  localhost:8080/api/v1/components
+  https://localhost:8080/api/v1/components
 ```
 ```json
 { "total": 3, "packages": [
@@ -2265,7 +2352,7 @@ curl -s "${AUTH[@]}" --get --data-urlencode 'q=openssl' \
 # 2. exactly which artifacts contain the one you meant
 curl -s "${AUTH[@]}" \
   --get --data-urlencode 'purl=pkg:apk/alpine/openssl@3.1.4-r6?arch=x86_64&distro=3.19.1' \
-  localhost:8080/api/v1/components
+  https://localhost:8080/api/v1/components
 ```
 
 `q` matches a substring of either the package name or the purl,
@@ -2328,11 +2415,11 @@ Some details worth knowing:
   back, which is idempotent:
 
   ```bash
-  for id in $(curl -s "${AUTH[@]}" 'localhost:8080/api/v1/artifacts?limit=200' \
+  for id in $(curl -s "${AUTH[@]}" 'https://localhost:8080/api/v1/artifacts?limit=200' \
                 | jq -r '.artifacts[] | select(.has_sbom) | .id'); do
-    curl -s "${AUTH[@]}" "localhost:8080/api/v1/artifacts/$id/documents/sbom" -o /tmp/sbom.json
+    curl -s "${AUTH[@]}" "https://localhost:8080/api/v1/artifacts/$id/documents/sbom" -o /tmp/sbom.json
     curl -s -o /dev/null -X POST "${AUTH[@]}" -H 'Content-Type: application/vnd.cyclonedx+json' \
-      --data-binary @/tmp/sbom.json "localhost:8080/api/v1/artifacts/$id/documents/sbom"
+      --data-binary @/tmp/sbom.json "https://localhost:8080/api/v1/artifacts/$id/documents/sbom"
   done
   ```
 
@@ -2379,7 +2466,7 @@ oras` if you don't already have it, same as for
 oras push --ca-file scm-ca.crt -u scm-writer -p "$SCM_WRITER_PASSWORD" localhost:30500/scans/app-sarif:1 results.sarif
 
 # register it -- ref is the registry reference, not a local path
-curl -s -X POST localhost:8080/api/v1/artifacts \
+curl -s -X POST https://localhost:8080/api/v1/artifacts \
   -H "Authorization: Bearer $API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"scm-registry.supply-chain-monitor.svc.cluster.local:5000/scans/app-sarif:1","type":"sarif"}'
@@ -2878,8 +2965,8 @@ silently overwriting the other — see `CoalesceSameIDSources` in
 `internal/artifact/merge.go`.
 
 ```bash
-curl -s -X POST localhost:8080/api/v1/artifacts/<id>/scan -H 'Authorization: Bearer <key>'
-curl -s localhost:8080/api/v1/artifacts/<id> -H 'Authorization: Bearer <key>' | \
+curl -s -X POST https://localhost:8080/api/v1/artifacts/<id>/scan -H 'Authorization: Bearer <key>'
+curl -s https://localhost:8080/api/v1/artifacts/<id> -H 'Authorization: Bearer <key>' | \
   jq '.cve_findings[] | {id, source}'
 # under cveScanner: both, a CVE both tools found: {"id":"CVE-2024-1234","source":"grype, trivy"}
 ```
@@ -2899,6 +2986,43 @@ architecture.md ("Adding Grype as a second CVE scanner") for the
 full story. `GRYPE_REGISTRY_INSECURE_USE_HTTP` is set only when
 `FETCH_PLAIN_HTTP` is on, so it switches off automatically with
 `registry.tls.enabled`.
+
+### When a scanner is OOM-killed
+
+Image content drives scanner memory, so a heavy image can push one
+scanner Job past `monitorApi.scanJobResources.memoryLimit`. With
+`cveScanner: "both"` the other scanner still succeeds, so the
+artifact stays `scanned`. It does **not** read as a clean scan:
+
+- the kill is recorded in `last_scan_errors` as *"Scanner was
+  OOM-killed -- findings from it are incomplete"*. monitor-api reads
+  the pod's `terminated.reason` and trusts only `OOMKilled`, never a
+  bare exit code 137, because a Job killed by its deadline also exits
+  137;
+- that scanner's buckets are blocked from fix-detection for the round,
+  so nothing it would have re-reported is marked fixed;
+- if *every* scanner was killed, the artifact is `failed` with
+  `last_scan_failure_reason: scan_oom_killed` (dashboard badge
+  "OOM-Killed").
+
+Raise the limit, then rescan what was affected.
+
+**Artifacts scanned before the #223 memory fix (2026-09-21)** were
+killed without being named: they hold only the generic "crashed"
+error, or nothing at all. The status cannot tell you which ones those
+are, so rescan everything whose last full scan predates the fix:
+
+```bash
+make port-forward   # in another terminal
+SCM_API=http://localhost:8080 API_KEY=<key with read+scan> DRY_RUN=1 make rescan-before   # list only
+SCM_API=http://localhost:8080 API_KEY=<key with read+scan> make rescan-before
+```
+
+`BEFORE=<RFC3339>` moves the cutoff. The script waits out every
+`429 + Retry-After`, so it never runs ahead of `SCAN_CONCURRENCY`.
+The nightly SBOM re-evaluation does not count as a scan here, because
+it never updates `last_scan_at` and cannot recover what an image-mode
+scan missed.
 
 ### Running monitor-api outside a Kubernetes pod
 
@@ -3696,11 +3820,13 @@ git server.
   responses, and assert on the rendered DOM — summary cards, stage
   strip, empty state, a real network-error state, HTML-escaping of
   user-supplied data, the register-form POST, SARIF/other findings
-  rendering, the API key being sent as a Bearer header and persisted on
-  save, a distinguishable message on a 401, `window.SCM_CONFIG`
+  rendering, the API key being sent as a Bearer header and kept for the
+  tab on save, a distinguishable message on a 401, `window.SCM_CONFIG`
   (simulating the render-config initContainer's `env.js`) being picked
-  up automatically, `localStorage` still overriding it when a person
-  has explicitly saved something, the graceful fallback when
+  up automatically, `sessionStorage` still overriding it when a person
+  has explicitly saved something (and a key an older build left in
+  `localStorage` being deleted, never sent), XSS canaries over every
+  data-driven `innerHTML` sink, the graceful fallback when
   `window.SCM_CONFIG` is absent, and (as a standing regression test)
   that the API-base default is derived from `window.location` rather
   than hardcoded. This suite actually runs in CI-like conditions today

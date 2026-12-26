@@ -14,6 +14,12 @@ type JobStatusChecker interface {
 	JobStatus(ctx context.Context, name string) (succeeded, failed bool, err error)
 }
 
+// jobOOMChecker is optional: *k8sjob.Client implements it, test fakes
+// need not. Asserted only on the failure path.
+type jobOOMChecker interface {
+	JobOOMKilled(ctx context.Context, name string) (bool, error)
+}
+
 // Polling bounds. The interval grows from initial to max: a scan runs
 // for 30-300s, so the first few checks are worth making promptly while
 // the rest are almost always "still running".
@@ -69,6 +75,21 @@ func waitForJob(ctx context.Context, client JobStatusChecker, name, noun string,
 				"job", name, "consecutive_errors", consecutiveErrors,
 				"max_consecutive_errors", maxConsecutiveStatusErrors, "err", err)
 		case failed:
+			// Ask the kubelet WHY before guessing. An OOM kill is the
+			// failure that matters most here: image content drives
+			// scanner RSS, so a heavy (or deliberately memory-bombing)
+			// image can kill one CVE scanner while the other succeeds,
+			// and the artifact then reads "scanned" on half its
+			// coverage. Naming it precisely (scan_oom_killed) is what
+			// lets an operator find those artifacts and raise the
+			// right limit, instead of "crashed (likely out of memory)".
+			// Best effort: a lookup error falls back to the generic
+			// message, which classifies as scan_crashed as before.
+			if oc, ok := client.(jobOOMChecker); ok {
+				if oom, err := oc.JobOOMKilled(ctx, name); err == nil && oom {
+					return fmt.Errorf("%s was OOM-killed (container memory limit reached) -- findings incomplete", noun)
+				}
+			}
 			return fmt.Errorf("%s failed to run (crashed or was killed before producing a result)", noun)
 		case succeeded:
 			return nil

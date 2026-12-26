@@ -156,7 +156,7 @@ func mirrorRepoPath(repo string) string {
 //
 // A ref carrying BOTH ("nginx:1.2@sha256:ab...") is split on the "@",
 // so the tag stays in the repo half and is sanitized into the
-// destination path ("mirror/docker.io/library/nginx-1.2:sha256-ab...").
+// destination path ("mirror/docker.io/library/nginx-1.2:digest-sha256-ab...").
 // Deliberate: the digest is the identity, the tag is decoration, and
 // keeping the decoration in the path costs nothing and reads better
 // than dropping it.
@@ -174,16 +174,27 @@ func splitRefTag(ref string) (repo, tag, digest string) {
 }
 
 // digestTag names the destination tag for a source ref that was pinned
-// by digest and so has no tag of its own. Borrows cosign's own
-// "sha256:ab..." -> "sha256-ab..." convention rather than inventing a
-// second one.
+// by digest and so has no tag of its own: "sha256:ab..." ->
+// "digest-sha256-ab...".
+//
+// NOT the bare "sha256-ab..." it used to be. That is, byte for byte, the
+// OCI referrers TAG SCHEMA name: a registry without the Referrers API
+// (scm-registry is one) stores an image's referrers index under the tag
+// "<alg>-<hex>" of its digest. Naming the copy itself that tag meant the
+// image index and the referrers index fought over one tag, the image
+// won, and every digest-pinned mirror silently lost the attestations
+// `--include-referrers` had just copied (measured 2026-12-25: upstream
+// carries the SLSA provenance bundle, the mirror had none).
 //
 // The destination gets a tag either way, deliberately: an untagged
 // manifest is a garbage-collection candidate in a registry with
 // REGISTRY_STORAGE_DELETE_ENABLED (this one), so a copy pushed by digest
 // alone is a copy that can quietly disappear.
 func digestTag(digest string) string {
-	return strings.ReplaceAll(digest, ":", "-")
+	if digest == "" {
+		return ""
+	}
+	return "digest-" + strings.ReplaceAll(digest, ":", "-")
 }
 
 // MirrorRef computes where ref will be mirrored to, with no I/O. Split
@@ -281,7 +292,12 @@ func (m *OrasMirror) Mirror(ctx context.Context, ref, srcDigest string) (string,
 		return "", err
 	}
 
-	cmd := exec.CommandContext(ctx, "oras", m.copyArgs(qualifyDockerHubRef(ref), dst)...)
+	src := qualifyDockerHubRef(ref)
+	pin, err := dialPin(ctx, src, false) // the source is always dialled over TLS (no --from-plain-http)
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, "oras", withDialPin(m.copyArgs(src, dst), "--from-resolve", pin)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -327,18 +343,27 @@ func (m *OrasMirror) verify(ctx context.Context, ref, dst, srcDigest string) (st
 // the flag wiring is unit-testable without the real binary or a
 // registry, the same reason RegistryFetcher.pullArgs is.
 //
-// Flag names verified against oras 1.3.2 (the version the Dockerfile
+// Flag names verified against oras 1.5.0 (the version the Dockerfile
 // pins): copy takes --from-*/--to-* variants of the flags the single-
 // target commands spell plainly, so the same file/switch has to be
 // passed twice under two different names.
 func (m *OrasMirror) copyArgs(src, dst string) []string {
-	// --recursive copies the artifact's OCI referrers (attestations,
-	// SBOMs attached via the Referrers API) along with it. It does NOT
-	// follow cosign's classic `sha256-<digest>.sig` sibling TAG, which
-	// is not a referrer -- which is why signature verification keeps
-	// running against the original ref, see internal/api/scan.go's
+	// --include-referrers copies the artifact's OCI referrers
+	// (attestations, SBOMs attached via the Referrers API) along with
+	// it. It was spelled --recursive until oras 1.4 deprecated that
+	// name (it still works, with a warning). It does NOT follow
+	// cosign's classic `sha256-<digest>.sig` sibling TAG, which is not a
+	// referrer -- which is why signature verification keeps running
+	// against the original ref, see internal/api/scan.go's
 	// provenanceRef.
-	args := []string{"copy", "--recursive"}
+	//
+	// --concurrency 3 pins the value oras defaulted to before 1.5
+	// raised it to 8. Mirroring copies every platform of an image and
+	// scm-registry has been the first thing to fall over under mirrored
+	// load (512Mi, OOM at scan cap 16), so the upgrade must not quietly
+	// nearly triple the parallel blob pushes per copy. Raise it here,
+	// deliberately, after measuring the registry.
+	args := []string{"copy", "--include-referrers", "--concurrency", "3"}
 	if m.PlainHTTP && InsecureTransportAllowed(dst) {
 		args = append(args, "--to-plain-http")
 	}

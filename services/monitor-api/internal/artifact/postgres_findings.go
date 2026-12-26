@@ -22,13 +22,13 @@ func insertFinding(ctx context.Context, q pgxIface, artifactID, bucket string, f
 	if firstSeenAt.IsZero() {
 		firstSeenAt = time.Now().UTC()
 	}
-	_, err := q.Exec(ctx, `INSERT INTO findings (artifact_id, bucket, finding_id, severity, title, source, status, first_seen_at, resolved_at, justification, epss_score, known_exploited, accepted_until, accepted_by, acceptance_reason) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-		artifactID, bucket, f.ID, f.Severity, f.Title, f.Source, status, firstSeenAt, f.ResolvedAt, f.Justification, f.EPSSScore, f.KnownExploited, f.AcceptedUntil, f.AcceptedBy, f.AcceptanceReason)
+	_, err := q.Exec(ctx, `INSERT INTO findings (artifact_id, bucket, finding_id, severity, title, source, status, first_seen_at, resolved_at, justification, epss_score, known_exploited, accepted_until, accepted_by, acceptance_reason, source_modes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+		artifactID, bucket, f.ID, f.Severity, f.Title, f.Source, status, firstSeenAt, f.ResolvedAt, f.Justification, f.EPSSScore, f.KnownExploited, f.AcceptedUntil, f.AcceptedBy, f.AcceptanceReason, f.SourceModes)
 	return err
 }
 
 func loadFindings(ctx context.Context, q pgxIface, artifactID, bucket string) ([]Finding, error) {
-	rows, err := q.Query(ctx, `SELECT finding_id, severity, title, source, status, first_seen_at, resolved_at, justification, epss_score, known_exploited, accepted_until, accepted_by, acceptance_reason FROM findings WHERE artifact_id = $1 AND bucket = $2 ORDER BY id`, artifactID, bucket)
+	rows, err := q.Query(ctx, `SELECT finding_id, severity, title, source, status, first_seen_at, resolved_at, justification, epss_score, known_exploited, accepted_until, accepted_by, acceptance_reason, source_modes FROM findings WHERE artifact_id = $1 AND bucket = $2 ORDER BY id`, artifactID, bucket)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +37,7 @@ func loadFindings(ctx context.Context, q pgxIface, artifactID, bucket string) ([
 	out := make([]Finding, 0)
 	for rows.Next() {
 		var f Finding
-		if err := rows.Scan(&f.ID, &f.Severity, &f.Title, &f.Source, &f.Status, &f.FirstSeenAt, &f.ResolvedAt, &f.Justification, &f.EPSSScore, &f.KnownExploited, &f.AcceptedUntil, &f.AcceptedBy, &f.AcceptanceReason); err != nil {
+		if err := rows.Scan(&f.ID, &f.Severity, &f.Title, &f.Source, &f.Status, &f.FirstSeenAt, &f.ResolvedAt, &f.Justification, &f.EPSSScore, &f.KnownExploited, &f.AcceptedUntil, &f.AcceptedBy, &f.AcceptanceReason, &f.SourceModes); err != nil {
 			return nil, err
 		}
 		out = append(out, f)

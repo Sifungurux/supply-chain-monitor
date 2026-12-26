@@ -27,9 +27,30 @@ spec:
         app: scm-postgres-restore
     spec:
       restartPolicy: Never
+      # Same identity and hardening as the chart's backup CronJob
+      # (templates/postgres/backup-cronjob.yaml). Pod Security
+      # Admission judges a one-off Job like any other workload.
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+        runAsNonRoot: true
+        runAsUser: 26
+        runAsGroup: 26
       containers:
         - name: restore
           image: percona/percona-distribution-postgresql:17.10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 512Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
           command: ["sh", "-c"]
           args:
             - |
@@ -175,6 +196,9 @@ spec:
             - name: decryption-key
               mountPath: /etc/scm-backup-decryption
               readOnly: true
+            # GNUPGHOME and decrypt.err live here: the rootfs is read-only.
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: backups
           persistentVolumeClaim:
@@ -196,3 +220,5 @@ spec:
           secret:
             secretName: scm-backup-decryption
             optional: true
+        - name: tmp
+          emptyDir: {}

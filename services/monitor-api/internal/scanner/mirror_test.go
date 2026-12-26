@@ -44,7 +44,7 @@ func TestMirrorRef(t *testing.T) {
 		// A digest-pinned ref has no tag of its own: the destination is
 		// tagged after the digest so the copy is not left untagged and
 		// garbage-collectable.
-		{"ghcr.io/org/app@sha256:abc123", testRegistry + "/mirror/ghcr.io/org/app:sha256-abc123"},
+		{"ghcr.io/org/app@sha256:abc123", testRegistry + "/mirror/ghcr.io/org/app:digest-sha256-abc123"},
 		// Nothing to do: already in the local registry, or not a
 		// registry ref at all.
 		{testRegistry + "/mirror/ghcr.io/org/app:v1", ""},
@@ -71,8 +71,25 @@ func TestMirrorRef(t *testing.T) {
 // producing a valid-looking ref that resolves to nothing.
 func TestMirrorRefKeepsDigestOutOfThePath(t *testing.T) {
 	got := testMirror(fakeResolver{}).MirrorRef("ghcr.io/org/app@sha256:deadbeef")
-	if strings.Contains(strings.TrimSuffix(got, ":sha256-deadbeef"), "sha256") {
+	if strings.Contains(strings.TrimSuffix(got, ":digest-sha256-deadbeef"), "sha256") {
 		t.Fatalf("digest leaked into the repository path: %q", got)
+	}
+}
+
+// The copy's tag must never be the OCI referrers tag-schema name
+// ("<alg>-<hex>" of the digest). scm-registry has no Referrers API, so
+// oras stores the referrers index under exactly that tag, and a copy
+// tagged the same way overwrites it: the attestations
+// --include-referrers just copied silently vanish.
+func TestMirrorRefDoesNotTakeTheReferrersTag(t *testing.T) {
+	const digest = "sha256:e27138a1c554b1dcd1773d9971649678c531a1d0a5ed0311effd363913d79a1c"
+	got := testMirror(fakeResolver{}).MirrorRef("ghcr.io/org/app@" + digest)
+	referrersTag := strings.Replace(digest, ":", "-", 1)
+	if strings.HasSuffix(got, ":"+referrersTag) {
+		t.Fatalf("mirror tag %q is the referrers tag-schema name for %s", got, digest)
+	}
+	if !strings.Contains(got, ":digest-") {
+		t.Fatalf("mirror ref %q is not tagged after the digest", got)
 	}
 }
 
@@ -80,9 +97,9 @@ func TestCopyArgs(t *testing.T) {
 	m := testMirror(fakeResolver{})
 	args := strings.Join(m.copyArgs("docker.io/library/nginx:alpine", m.MirrorRef("nginx:alpine")), " ")
 	// copy takes --from-*/--to-* variants, not the plain flag names the
-	// single-target commands use -- verified against oras 1.3.2.
+	// single-target commands use -- verified against oras 1.5.0.
 	for _, want := range []string{
-		"copy --recursive",
+		"copy --include-referrers --concurrency 3",
 		"--from-registry-config /tmp/config.json",
 		// A DIFFERENT file for the destination: the push credential is
 		// kept out of the config every scan-worker Job also reads.

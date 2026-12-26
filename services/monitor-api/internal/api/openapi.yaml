@@ -1451,6 +1451,16 @@ components:
         source:
           type: string
           example: trivy
+        source_modes:
+          type: string
+          example: "grype:image, trivy:image, trivy:sbom"
+          description: >-
+            `source` with the mode each tool ran in (`tool:mode`, sorted,
+            comma-joined). The mode is the artifact type a scan covered,
+            or `sbom` for the nightly re-evaluation sweep. Recorded for
+            cve findings only; absent on older rows, which are read as
+            image-mode. The sweep may resolve a finding only when every
+            claim on it is a mode the sweep re-checked.
         status:
           type: string
           enum: [open, fixed, not_affected]
@@ -1663,6 +1673,13 @@ components:
             When the messages in last_scan_errors were recorded. Absent if the
             artifact has never failed a scan. Earlier than last_scan_at means
             the artifact has since recovered.
+        last_scan_incomplete:
+          type: boolean
+          description: >-
+            At least one scanner failed in the latest full scan, so the
+            findings are partial. Written only by full scans; absent when the
+            latest full scan was complete. Fails a policy's
+            requireScanWithinDays rule.
         last_scan_at: { type: string, format: date-time }
         scan_durations_ms:
           type: array

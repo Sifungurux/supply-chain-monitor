@@ -1,0 +1,36 @@
+# Lets the Gateway reach monitor-api when monitor-api serves TLS.
+#
+# A Gateway connects to its backends in PLAINTEXT unless a
+# BackendTLSPolicy says otherwise. With monitorApi.tls.enabled and no
+# policy, every /api request through the Gateway is plain HTTP sent to an
+# HTTPS port: monitor-api answers 400 ("client sent an HTTP request to
+# an HTTPS server"), Envoy Gateway shows 503, and the dashboard page
+# loads but none of its data does. That was the rack's state from
+# 2026-09-12 until this template existed.
+#
+# The CA is the chart's own (scm-ca-tls, from templates/gateway/
+# certificates.yaml). The Secret kind is implementation-specific in
+# Gateway API, where ConfigMap is core. Verified on Traefik 3 (chart
+# 41.0.2): Accepted/ResolvedRefs, /api 200, and a wrong hostname -> 500,
+# so it really verifies. If a controller refuses a Secret ref, this
+# policy's status says so (ResolvedRefs=False).
+{{- if and .Values.gateway.api.enabled .Values.monitorApi.tls.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: scm-monitor-api
+  namespace: {{ .Release.Namespace }}
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: monitor-api
+  validation:
+    caCertificateRefs:
+      - group: ""
+        kind: Secret
+        name: scm-ca-tls
+    # Must be one of the serving certificate's dnsNames
+    # (templates/monitor-api/tls-certificate.yaml).
+    hostname: {{ printf "monitor-api.%s.svc.cluster.local" .Release.Namespace }}
+{{- end }}

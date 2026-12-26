@@ -2561,3 +2561,176 @@ func TestPostgresStore_ScanDurationsRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// H-new-3: source_modes round-trips through Get and List, and the
+// startup backfill stamps legacy cve rows from the artifact's type --
+// image rows as image-mode, sbom rows as sbom-mode -- leaving other
+// buckets and already-attributed rows alone, and touching nothing on a
+// second run.
+func TestPostgresStore_SourceModesBackfill(t *testing.T) {
+	s := newTestPostgresStore(t)
+	img, err := s.Create("source-modes-img:1", artifact.TypeImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := s.Create("source-modes-sbom:1", artifact.TypeSBOM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(img.ID, func(a *artifact.Artifact) {
+		a.CVEFindings = []artifact.Finding{
+			{ID: "CVE-LEGACY", Source: "trivy, grype"},
+			{ID: "CVE-NEW", Source: "trivy", SourceModes: "trivy:image, trivy:sbom"},
+		}
+		a.MalwareFindings = []artifact.Finding{{ID: "EICAR", Source: "clamav"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(sb.ID, func(a *artifact.Artifact) {
+		a.CVEFindings = []artifact.Finding{{ID: "CVE-S", Source: "trivy"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Round trip, before any backfill.
+	got, err := s.Get(img.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modes := map[string]string{}
+	for _, f := range got.CVEFindings {
+		modes[f.ID] = f.SourceModes
+	}
+	if modes["CVE-NEW"] != "trivy:image, trivy:sbom" || modes["CVE-LEGACY"] != "" {
+		t.Fatalf("round trip = %v", modes)
+	}
+
+	// Restart: migrate runs the backfill.
+	s2 := newTestPostgresStore(t)
+	check := func(id, fid, want string) {
+		t.Helper()
+		a, err := s2.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range append(a.CVEFindings, a.MalwareFindings...) {
+			if f.ID == fid && f.SourceModes != want {
+				t.Errorf("%s modes = %q, want %q", fid, f.SourceModes, want)
+			}
+		}
+	}
+	check(img.ID, "CVE-LEGACY", "grype:image, trivy:image")
+	check(img.ID, "CVE-NEW", "trivy:image, trivy:sbom")
+	check(img.ID, "EICAR", "")
+	check(sb.ID, "CVE-S", "trivy:sbom")
+
+	// Idempotent: nothing left to backfill on these artifacts.
+	pool, err := pgxpool.New(context.Background(), testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var n int
+	if err := pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM findings WHERE artifact_id = ANY($1) AND bucket = 'cve' AND source_modes = ''`,
+		[]string{img.ID, sb.ID}).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("%d cve rows still un-attributed after the backfill", n)
+	}
+}
+
+func TestPostgresStore_LastScanIncompleteRoundTripAndBackfill(t *testing.T) {
+	ctx := context.Background()
+	s := newTestPostgresStore(t)
+	admin, err := pgxpool.New(ctx, testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	before, later := at.Add(-time.Hour), at.Add(time.Hour)
+	mk := func(ref string, fn func(*artifact.Artifact)) string {
+		t.Helper()
+		a, err := s.Create(ref, artifact.TypeImage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Update(a.ID, fn); err != nil {
+			t.Fatal(err)
+		}
+		return a.ID
+	}
+	get := func(st *artifact.PostgresStore, id string) artifact.Artifact {
+		t.Helper()
+		a, err := st.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *a
+	}
+	rt := mk("incomplete-rt:1", func(a *artifact.Artifact) { a.LastScanIncomplete = true })
+	if !get(s, rt).LastScanIncomplete {
+		t.Fatal("LastScanIncomplete did not round-trip")
+	}
+	partial := mk("incomplete-partial:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &at })
+	swept := mk("incomplete-swept:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &later })
+	recovered := mk("incomplete-recovered:1", func(a *artifact.Artifact) { a.LastScanAt, a.LastScanErrorAt = &at, &before })
+	// A findings submission moved last_scan_at past these two's failures.
+	failed := mk("incomplete-failed:1", func(a *artifact.Artifact) {
+		a.LastScanAt, a.LastScanErrorAt, a.Status = &at, &before, artifact.StatusFailed
+	})
+	reason := mk("incomplete-reason:1", func(a *artifact.Artifact) {
+		a.LastScanAt, a.LastScanErrorAt, a.LastScanFailureReason = &at, &before, "timeout"
+	})
+
+	// A database from before the column existed.
+	if _, err := admin.Exec(ctx, `ALTER TABLE artifacts DROP COLUMN last_scan_incomplete`); err != nil {
+		t.Fatal(err)
+	}
+	s2 := newTestPostgresStore(t)
+	for id, want := range map[string]bool{partial: true, swept: true, failed: true, reason: true, recovered: false} {
+		if got := get(s2, id); got.LastScanIncomplete != want {
+			t.Errorf("backfill %s: LastScanIncomplete = %v, want %v", got.Ref, got.LastScanIncomplete, want)
+		}
+	}
+	// A clean full scan clears it, and a later start must not re-flag it.
+	if _, err := s2.Update(swept, func(a *artifact.Artifact) { a.LastScanIncomplete = false }); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(newTestPostgresStore(t), swept); got.LastScanIncomplete {
+		t.Error("a later start re-ran the backfill and re-flagged a cleared row")
+	}
+}
+
+// Two replicas migrating a pre-column database at once: migrate() holds
+// no lock, so both can pass the DO block's existence check.
+func TestPostgresStore_LastScanIncompleteMigrationRace(t *testing.T) {
+	ctx := context.Background()
+	newTestPostgresStore(t)
+	admin, err := pgxpool.New(ctx, testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	for i := 0; i < 5; i++ {
+		if _, err := admin.Exec(ctx, `ALTER TABLE artifacts DROP COLUMN last_scan_incomplete`); err != nil {
+			t.Fatal(err)
+		}
+		errs := make(chan error, 2)
+		for j := 0; j < 2; j++ {
+			go func() {
+				st, err := artifact.NewPostgresStore(ctx, testDSN(t))
+				if err == nil {
+					st.Close()
+				}
+				errs <- err
+			}()
+		}
+		for j := 0; j < 2; j++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("round %d: concurrent migrate failed: %v", i, err)
+			}
+		}
+	}
+}

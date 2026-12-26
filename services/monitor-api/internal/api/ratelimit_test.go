@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -201,12 +202,14 @@ func TestClientAddress(t *testing.T) {
 			why:   "same socket peer as above, so the same bucket despite a different forged header",
 		},
 		{
-			name:  "empty setting preserves today's behaviour",
+			// S-6: with no proxy trusted, nothing may pick the bucket but
+			// the socket. Before S-6 this returned the header.
+			name:  "empty setting keys on the peer",
 			cidrs: "",
 			peer:  "198.51.100.66:40000",
 			xff:   "203.0.113.9",
-			want:  "203.0.113.9",
-			why:   "unconfigured deployments behave exactly as they did before this setting existed",
+			want:  "198.51.100.66",
+			why:   "an unconfigured deployment trusts no proxy, so a forged header must not choose the bucket",
 		},
 		{
 			name:  "trusted peer, no XFF, falls back to socket",
@@ -215,12 +218,51 @@ func TestClientAddress(t *testing.T) {
 			want:  "10.42.0.7",
 		},
 		{
-			name:  "trusted peer, XFF chain uses the FIRST value",
+			name:  "trusted peer, XFF chain: rightmost untrusted hop",
 			cidrs: proxyCIDR,
 			peer:  "10.42.0.7:54321",
 			xff:   "203.0.113.9, 10.42.0.7, 10.42.0.8",
 			want:  "203.0.113.9",
-			why:   "the original client is first; later entries are proxies that appended themselves",
+			why:   "trusted proxies appended themselves on the right; the first untrusted hop from the right is the client",
+		},
+		{
+			// THE S-6 ATTACK. An appending proxy (Envoy) passes the
+			// client's own header through and adds the real address on
+			// the right. Taking the first value keyed on the forgery.
+			name:  "trusted appending proxy, client-forged first value ignored",
+			cidrs: proxyCIDR,
+			peer:  "10.42.0.7:54321",
+			xff:   "192.0.2.77, 203.0.113.9",
+			want:  "203.0.113.9",
+			why:   "the left end is whatever the client sent; only what the proxy appended is evidence",
+		},
+		{
+			name:  "trusted peer, garbage hop before any untrusted address falls back to socket",
+			cidrs: proxyCIDR,
+			peer:  "10.42.0.7:54321",
+			xff:   "not-an-ip, 10.42.0.8",
+			want:  "10.42.0.7",
+			why:   "a proxy writes addresses; anything else was client-supplied, so share a bucket",
+		},
+		{
+			name:  "trusted peer, every hop trusted: the rightmost, not the left end",
+			cidrs: proxyCIDR,
+			peer:  "10.42.0.7:54321",
+			xff:   "10.42.0.99, 10.42.0.9",
+			want:  "10.42.0.9",
+			why:   "the direct peer wrote the rightmost hop; further left is only as honest as the hops before it",
+		},
+		{
+			// N-4: a LAN client outside the proxy range forging a public
+			// address to its left must still key on itself, whatever it
+			// forges -- which only holds when the trusted range is the
+			// proxy's, not all of RFC1918.
+			name:  "narrow proxy range: LAN client forging a public hop keys on itself",
+			cidrs: proxyCIDR,
+			peer:  "10.42.0.7:54321",
+			xff:   "203.0.113.77, 192.168.150.20",
+			want:  "192.168.150.20",
+			why:   "192.168.150.20 is not a proxy, so it is the client; the forged 203.0.113.77 is ignored",
 		},
 		{
 			name:  "trusted peer, blank XFF falls back to socket",
@@ -262,6 +304,25 @@ func TestClientAddress(t *testing.T) {
 				t.Errorf("ClientAddress = %q, want %q\n  %s", got, tc.want, tc.why)
 			}
 		})
+	}
+}
+
+// N-4: a proxy that adds its own X-Forwarded-For LINE (rather than
+// appending to the client's) must not leave the client-written first
+// line in charge of the bucket.
+func TestClientAddress_JoinsMultipleHeaderLines(t *testing.T) {
+	trusted, err := ParseTrustedProxies("10.42.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts", nil)
+		r.RemoteAddr = "10.42.0.7:54321"
+		r.Header.Add("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", i)) // client-forged line
+		r.Header.Add("X-Forwarded-For", "203.0.113.9")                   // proxy-written line
+		if got := ClientAddress(r, trusted); got != "203.0.113.9" {
+			t.Fatalf("forged line %d: ClientAddress = %q, want the proxy-written 203.0.113.9", i, got)
+		}
 	}
 }
 

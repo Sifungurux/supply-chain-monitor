@@ -70,8 +70,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)}
 # (which only ships amd64), so this also works on Apple Silicon Macs
 # (arm64 Colima/Podman VMs) without emulation. If this stage fails
 # because umoci's go.mod wants a newer toolchain, bump the golang tag
-# here. (v0.4.7 is old and still builds clean under Go 1.26 -- verified,
-# not assumed, when this was bumped off 1.22.)
+# here.
 # Same cross-compile treatment as the monitor-api stage above, for the
 # same reason -- see its comment. This stage's own note about avoiding
 # emulation is now enforced by the build rather than left to whoever
@@ -81,12 +80,19 @@ FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6
 # do) looked exactly as pinned as this does while guaranteeing nothing:
 # a tag is a mutable ref the upstream repo can move, or anyone with push
 # access can re-point, and the build would follow it silently. This is
-# the commit v0.4.7 resolved to when it was verified.
+# the commit v0.6.0 resolved to (peeled: the tag is annotated, so
+# refs/tags/v0.6.0 itself names a tag object, not this commit).
+#
+# UMOCI_VERSION exists only for cluster/check-tool-staleness.sh, which
+# compares it to umoci's latest release -- v0.4.7 sat here four years
+# because nothing did. Bump BOTH lines together; unpacker shells out to
+# `umoci raw unpack --rootless --image`, so re-check that after a bump.
 #
 # The rev-parse check is what makes the pin real rather than merely
 # stated -- if the fetch ever lands somewhere else, the build fails
 # instead of shipping a different umoci under the same version comment.
-ARG UMOCI_COMMIT=17f38511d61846e2fb8ec01a1532f3ef5525e71d
+ARG UMOCI_VERSION=0.6.0
+ARG UMOCI_COMMIT=1c44d6f2f9e4b50f5d2a99463f540acf9915dd47
 RUN apk add --no-cache git
 WORKDIR /src/umoci
 RUN set -eux; \
@@ -128,17 +134,17 @@ ARG TARGETARCH
 # pinned-tarball-plus-checksum path as everything else here. Note
 # trivy's asset naming differs from the goreleaser convention the other
 # three use: Linux-64bit / Linux-ARM64, not linux_amd64 / linux_arm64.
-ARG TRIVY_VERSION=0.72.0
-ARG TRIVY_SHA256_AMD64=bbb64b9695866ce4a7a8f5c9592002c5961cab378577fa3f8a040df362b9b2ea
-ARG TRIVY_SHA256_ARM64=2ca2c023109c2db6b2b77366b6717291452d4531167377d95c79547f0c8e3467
+ARG TRIVY_VERSION=0.77.0
+ARG TRIVY_SHA256_AMD64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+ARG TRIVY_SHA256_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 
 # oras (github.com/oras-project/oras) fetches file/sbom/sarif artifacts
 # from an OCI registry so their `ref` can be a real registry reference
 # instead of assuming the artifact is already a path inside this pod --
 # see internal/scanner/fetch.go.
-ARG ORAS_VERSION=1.3.2
-ARG ORAS_SHA256_AMD64=9229ccc6d17bb282039ad4a69abb16dcb887a5bce567c075d731d9b3c7ad8eaf
-ARG ORAS_SHA256_ARM64=8db4a223bd6034deff198e791ea7cb3af0840df25b7e9f370e2f1f3fd20d389b
+ARG ORAS_VERSION=1.5.0
+ARG ORAS_SHA256_AMD64=a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
+ARG ORAS_SHA256_ARM64=26a0cc897d9237b828c997b767d096798cdb46184183e20765d623edaf3eba95
 
 # github.com/Sifungurux/unpacker: pulls an image/OCI artifact from a
 # registry and unpacks it to a plain directory (oras-go / crane + umoci),
@@ -172,9 +178,9 @@ ARG UNPACKER_SHA256_ARM64=118d64bfbda824099a61f05101d81717c9f43e0133ff342f751b8e
 
 # github.com/anchore/grype: alternative CVE scanner to trivy, selectable
 # via monitorApi.cveScanner (internal/scanner/grype.go).
-ARG GRYPE_VERSION=0.116.1
-ARG GRYPE_SHA256_AMD64=0122df7b655981abe547ad3d2190d65551dac6a2bfc80b4dc2a989b5d0587458
-ARG GRYPE_SHA256_ARM64=a8d7504a149629324eb5f4ce3dc25dfd211bbfe047e64ee2bf7844b466c3d84d
+ARG GRYPE_VERSION=0.124.0
+ARG GRYPE_SHA256_AMD64=eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe
+ARG GRYPE_SHA256_ARM64=aa47fcf12b17facbb55c7d620ce2eb819e2bc4a2fd3f1b5a67c416532cb5f145
 
 # github.com/sigstore/cosign: signature and SLSA-provenance attestation
 # verification (internal/scanner/sigstore.go), enabled per deployment
@@ -184,14 +190,14 @@ ARG GRYPE_SHA256_ARM64=a8d7504a149629324eb5f4ce3dc25dfd211bbfe047e64ee2bf7844b46
 # v3's `verify` dropped the --fulcio-url/--rekor-url flags in favour of
 # a single --trusted-root pointing at a Sigstore TrustedRoot JSON (or a
 # TUF mirror initialised into TUF_ROOT). Checked against the real binary
-# rather than assumed -- `cosign verify --help` on v3.1.3 has no
+# rather than assumed -- `cosign verify --help` on v3.1.3 (and again on v3.1.7) has no
 # --rekor-url at all.
 #
 # Downloaded as a bare binary, not a tarball, which is why it is not in
 # the tar loop below.
-ARG COSIGN_VERSION=3.1.3
-ARG COSIGN_SHA256_AMD64=4629c757b7618056f8ddd7e2625ae9fdd94c0372a65049520bc7d9df9efc7f71
-ARG COSIGN_SHA256_ARM64=c5d324e091826b0d7a78eb16fef316450b4eb9aaec045611c08ba06f5e73220a
+ARG COSIGN_VERSION=3.1.7
+ARG COSIGN_SHA256_AMD64=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe
+ARG COSIGN_SHA256_ARM64=c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977
 
 RUN apk add --no-cache curl tar
 # CURL_OPTS: -f so an HTTP error is a failed build rather than an error
@@ -274,7 +280,14 @@ RUN set -eux; \
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # ca-certificates is the one genuine runtime dependency: trivy, grype
 # and oras all make TLS calls to registries and DB mirrors.
-RUN apk add --no-cache ca-certificates
+#
+# `apk upgrade` first: the digest pins the base, but Alpine fixes
+# packages in the 3.25 repo long before it republishes the base image.
+# Measured 2026-12-25: the newest alpine:3.25 digest still shipped
+# busybox/ssl_client 1.38.0-r9 (three High CVEs), while the repo had
+# r13. This takes only 3.25-branch security updates on top of the
+# pinned base; the shell the DB-pipeline Jobs need is still busybox.
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
 
 # malcontent (the optional second malware scanner, MALWARE_SCANNER) is
 # deliberately NOT installed here, and that is worth writing down so the

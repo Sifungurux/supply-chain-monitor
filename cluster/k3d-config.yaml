@@ -31,7 +31,8 @@ ports:
   - port: 30500:30500
     nodeFilters:
       - server:0
-  # NodePort for monitor-api, so `curl localhost:30300/...` works without port-forward
+  # NodePort for monitor-api -- only published with monitorApi.service.type=NodePort
+  # (ClusterIP by default); then `curl https://localhost:30300/...` skips port-forward
   - port: 30300:30300
     nodeFilters:
       - server:0

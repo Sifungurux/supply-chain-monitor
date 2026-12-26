@@ -36,6 +36,18 @@ func (h *handler) uploadDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, `kind must be "sbom" or "sarif"`)
 		return
 	}
+	// Replacing an SBOM is a results-affecting act: the nightly sbom
+	// re-evaluation resolves findings against the stored SBOM (H-new-3),
+	// so a documents:write-only key could otherwise forge one and
+	// resolve the findings only the sweep had claimed. A scan-worker's
+	// per-Job token carries no scope set (unrestricted, see
+	// ScopesFromContext) and is unaffected; so is a deployment without
+	// monitorApi.apiKeyScopes.
+	if kind == artifact.DocumentKindSBOM && !ScopesFromContext(r.Context()).Allows(ScopeResultsWrite) {
+		writeError(w, http.StatusForbidden,
+			"replacing an SBOM also needs "+ScopeResultsWrite+" -- the nightly re-evaluation resolves findings against it")
+		return
+	}
 
 	limitBody(w, r, maxDocumentUploadBytes)
 	content, err := io.ReadAll(r.Body)

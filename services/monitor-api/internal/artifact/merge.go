@@ -350,6 +350,7 @@ func CoalesceSameIDSources(reported []Finding) []Finding {
 	type group struct {
 		finding Finding
 		sources map[string]bool
+		modes   []string
 	}
 
 	groups := make(map[string]*group, len(reported))
@@ -367,6 +368,7 @@ func CoalesceSameIDSources(reported []Finding) []Finding {
 				g.sources[s] = true
 			}
 		}
+		g.modes = append(g.modes, f.SourceModes)
 	}
 
 	coalesced := make([]Finding, 0, len(order))
@@ -380,6 +382,7 @@ func CoalesceSameIDSources(reported []Finding) []Finding {
 
 		f := g.finding
 		f.Source = strings.Join(sources, ", ")
+		f.SourceModes = mergeSourceList(g.modes...)
 		coalesced = append(coalesced, f)
 	}
 
@@ -418,9 +421,9 @@ func CarrySourcesForward(existing, reported []Finding) []Finding {
 	if len(existing) == 0 || len(reported) == 0 {
 		return reported
 	}
-	prior := make(map[string]string, len(existing))
+	prior := make(map[string]Finding, len(existing))
 	for _, f := range existing {
-		prior[f.ID] = f.Source
+		prior[f.ID] = f
 	}
 	// Copied rather than mutated in place: reported is the caller's
 	// slice and is also handed to notification and enrichment paths.
@@ -428,7 +431,12 @@ func CarrySourcesForward(existing, reported []Finding) []Finding {
 	copy(out, reported)
 	for i := range out {
 		if old, ok := prior[out[i].ID]; ok {
-			out[i].Source = mergeSourceList(out[i].Source, old)
+			out[i].Source = mergeSourceList(out[i].Source, old.Source)
+			// Modes are carried the same way, with a legacy row read as
+			// image-mode (ModesOf) -- otherwise "" + "trivy:sbom" would
+			// carry forward as sbom-only and the next sweep could
+			// resolve a finding no sbom-mode scan ever owned.
+			out[i].SourceModes = mergeSourceList(out[i].SourceModes, strings.Join(ModesOf(old), ", "))
 		}
 	}
 	return out
@@ -477,6 +485,57 @@ func SourcesOf(f Finding) []string {
 	return out
 }
 
+// ModeImage is the mode a legacy finding (SourceModes == "") is read
+// as, and ModeSBOM the mode of the sbom-only re-evaluation sweep.
+const (
+	ModeImage = "image"
+	ModeSBOM  = "sbom"
+)
+
+// ModesOf returns the "tool:mode" pairs that claim f. A row written
+// before SourceModes existed (or by an older pod during a version skew)
+// has none, and is read as its tools in image mode: the only mode the
+// cve bucket was ever built in before the sweep could add attribution.
+// Reading it as anything the sweep runs would let the sweep resolve it.
+func ModesOf(f Finding) []string {
+	if strings.TrimSpace(f.SourceModes) != "" {
+		return SourcesOf(Finding{Source: f.SourceModes})
+	}
+	tools := SourcesOf(f)
+	if len(tools) == 0 {
+		// Nobody named: a claim no round can ever re-check, so it is
+		// never covered (RetainUnrunSources) and survives carry-forward.
+		// Without it, a sweep re-reporting the finding would leave it
+		// sbom-only and the next sweep could resolve it.
+		return []string{UnknownSourceMode}
+	}
+	out := make([]string, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, t+":"+ModeImage)
+	}
+	return out
+}
+
+// UnknownSourceMode is the claim ModesOf gives a finding with no Source.
+const UnknownSourceMode = "unknown:image"
+
+// StampSourceModes sets every finding's SourceModes to its Source tools
+// in this round's mode, replacing whatever it carried: a round can only
+// vouch for the mode it ran in. Copies, like CarrySourcesForward.
+func StampSourceModes(reported []Finding, mode string) []Finding {
+	out := make([]Finding, len(reported))
+	copy(out, reported)
+	for i := range out {
+		tools := SourcesOf(out[i])
+		pairs := make([]string, 0, len(tools))
+		for _, t := range tools {
+			pairs = append(pairs, t+":"+mode)
+		}
+		out[i].SourceModes = mergeSourceList(pairs...)
+	}
+	return out
+}
+
 // RetainUnrunSources is how a PARTIAL round merges with fix-detection on
 // without resolving findings it never looked for.
 //
@@ -495,7 +554,11 @@ func SourcesOf(f Finding) []string {
 // nothing about it changed". That keeps one definition of resolution in
 // one place instead of two that can disagree.
 //
-// `ran` is the set of scanner names this round actually executed. An
+// `ran` is the set of "tool:mode" pairs this round actually executed
+// successfully -- keyed on the MODE as well, because the cve bucket is
+// built by image-mode scans and the sweep is sbom-mode: sbom-mode trivy
+// legitimately misses what image-mode trivy took from binaries the SBOM
+// does not describe, so "trivy re-checked it" is not enough. An
 // EMPTY set means the round covered nothing, so everything is retained
 // and the merge can resolve nothing -- byte-for-byte today's behaviour,
 // which is what makes this safe to introduce before anything relies on
@@ -526,8 +589,16 @@ func RetainUnrunSources(existing, reported []Finding, ran map[string]bool) []Fin
 		if reportedByID[old.ID] {
 			continue // re-reported: the merge has a real answer for it.
 		}
+		// Only OPEN findings are retained. Re-adding a fixed or
+		// not_affected one would hand MergeFindings a "still reported"
+		// finding, which it reopens (clearing ResolvedAt) -- every
+		// fixed image-mode finding, nightly. Left out, MergeFindings'
+		// own not-reported branch keeps both statuses exactly as they are.
+		if old.Status == FindingStatusFixed || old.Status == FindingStatusNotAffected {
+			continue
+		}
 		covered := false
-		if srcs := SourcesOf(old); len(srcs) > 0 {
+		if srcs := ModesOf(old); len(srcs) > 0 {
 			covered = true
 			for _, s := range srcs {
 				if !ran[s] {

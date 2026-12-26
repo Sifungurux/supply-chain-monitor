@@ -65,9 +65,9 @@ AUTH=(-H "Authorization: Bearer $KEY")
 curl -s "${AUTH[@]}" localhost:18080/api/v1/stats
 ```
 
-**Scopes.** Keys can be named per client and scoped to `read`, `register`, `scan`, `results:write`, `stage:write`, `documents:write` or `admin`. `scan` asks for a scan; submitting findings or VEX is `results:write`; moving an artifact between pipeline stages is `stage:write`. A denial is **403, not 401** — the credential is valid, it just may not do this. Enforcement is default-closed: a key with no entry in `monitorApi.apiKeyScopes` can do nothing. See [Operations § Per-client API keys](operations.md#per-client-api-keys).
+**Scopes.** Keys can be named per client and scoped to `read`, `register`, `scan`, `results:write`, `stage:write`, `documents:write` or `admin`. `scan` asks for a scan; submitting findings or VEX is `results:write`; replacing an SBOM needs `documents:write` **and** `results:write`, because the nightly re-evaluation resolves findings against it; moving an artifact between pipeline stages is `stage:write`. A denial is **403, not 401** — the credential is valid, it just may not do this. Enforcement is default-closed: a key with no entry in `monitorApi.apiKeyScopes` can do nothing. See [Operations § Per-client API keys](operations.md#per-client-api-keys).
 
-**Health.** `/healthz` and `/metrics` need no key. `/healthz` reports the process only; `/readyz` actually pings Postgres.
+**Health.** `/healthz`, `/readyz` and `/metrics` need no key. `/healthz` reports the process only; `/readyz` actually pings Postgres.
 
 ---
 
@@ -213,6 +213,8 @@ And a real failure, from an artifact registered but never scanned:
   "configured": true
 }
 ```
+
+`requireScanWithinDays` also fails an artifact whose latest full scan had a scanner fail (`last_scan_incomplete: true` on the artifact). Without that, a `maxSeverity` gate would pass on whatever the surviving scanners found. A rescan that completes clears it. A failed nightly SBOM re-evaluation does not set it, because that round only refreshes CVE matches.
 
 > **Check `configured`, not just `pass`.** With no policy set, the endpoint answers honestly that nothing was checked. A gate that ignores this field reports a green light on a deployment that has no policy at all. The [Tekton gate Task](#7-tekton-integration) fails closed on it.
 

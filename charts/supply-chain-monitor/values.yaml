@@ -629,7 +629,7 @@ monitorApi:
     #
     # These are cosign v3 mechanisms. v2's --fulcio-url/--rekor-url
     # flags were REMOVED from `cosign verify` -- verified against the
-    # v3.1.3 binary, not assumed -- so configuring endpoints that way
+    # v3.1.3 binary (re-checked on v3.1.7), not assumed -- so configuring endpoints that way
     # would be silently ignored and verification would quietly fall back
     # to the public root while still reporting a pass.
     trustedRoot: ""
@@ -718,7 +718,9 @@ monitorApi:
   #     # Fail an artifact with no generated SBOM.
   #     requireSBOM: true
   #     # Fail an artifact scanned longer ago than this -- and one never
-  #     # scanned at all, which is the stricter and correct reading.
+  #     # scanned at all, which is the stricter and correct reading --
+  #     # and one whose latest full scan had a scanner fail
+  #     # (last_scan_incomplete), since its findings are partial.
   #     requireScanWithinDays: 7
   #     # Fail on any active denylisted-license finding, reusing what
   #     # licenseDenylist above already produced during a scan.
@@ -936,7 +938,9 @@ monitorApi:
   #                    (scan RESULTS arriving by another route -- making
   #                    those admin would hand every CI scanner full
   #                    authority, which is worse than no scopes)
-  #   documents:write  uploading SBOM/SARIF documents
+  #   documents:write  uploading SBOM/SARIF documents; an SBOM also
+  #                    needs results:write, because the nightly
+  #                    re-evaluation resolves findings against it
   #   admin            implies all of the above, and is required on its
   #                    own for DELETE and for changing stage/maintainer
   #
@@ -1015,6 +1019,13 @@ monitorApi:
   # Set to false to run several unrestricted keys deliberately -- a
   # single-consumer install or a laptop, where scoping is ceremony.
   apiKeyScopesStrict: true
+  # The monitor-api Service. ClusterIP: reach it with `make port-forward`
+  # or the Gateway's /api route. NodePort publishes the API on every
+  # node (nodePort is rendered only for that type). It used to be a
+  # hardcoded NodePort 30300 while README said ClusterIP.
+  service:
+    type: ClusterIP
+    nodePort: 30300
   # Serve the API over TLS inside the cluster, from the same private CA
   # that already issues for the Gateway and the registry.
   #
@@ -1025,20 +1036,31 @@ monitorApi:
   # the registry already do this; monitor-api was the one
   # credential-carrying hop that did not (report S3).
   #
-  # Off by default: enabling rewrites every in-cluster caller's URL
-  # scheme at once, so it should be a deliberate switch rather than
-  # something an upgrade does silently. On a single-node cluster the
-  # risk it addresses is modest; on any multi-node or shared-CNI
-  # cluster it is real.
+  # ON by default since 2026-12-25 (S-5's first slice, pulled forward
+  # by the 2026-12-23 review). Scan tokens are single-use and
+  # artifact-scoped, but a plaintext hop still hands them to anything
+  # on the pod network, along with the dashboard and sweep keys.
   #
-  # Requires gateway.tls.enabled, which is what creates the CA issuer.
+  # Turning it on rewrites every in-cluster caller's URL scheme at once
+  # (dashboard proxy, sweeps, scan workers, ServiceMonitor) and adds a
+  # BackendTLSPolicy, so the Gateway's /api route keeps working
+  # (templates/gateway/backendtlspolicy-api.yaml). Host-side callers
+  # need the CA. See docs/operations.md, "In-cluster TLS for the API".
+  #
+  # Needs the chart's private CA, which exists whenever gateway, registry
+  # or postgres TLS is on (all three are, by default; cert-manager
+  # required). Opt out with false on a cluster without cert-manager.
   tls:
-    enabled: false
+    enabled: true
     duration: 2160h   # 90d
     renewBefore: 360h # 15d
-  # Optional bearer token for GET /metrics (report S4). Empty leaves the
-  # endpoint open -- which is what an in-cluster Prometheus scrape
-  # normally wants, and what every existing deployment has.
+  # Bearer token for GET /metrics (report S4). Empty leaves the endpoint
+  # open, which is what an in-cluster Prometheus scrape normally wants
+  # while the API Service is ClusterIP. REQUIRED once the API is
+  # published (monitorApi.service.type other than ClusterIP): the chart
+  # refuses to render without it (S-6), since /metrics then tells anyone
+  # who can reach a node how much of the fleet carries malware. The
+  # Gateway never routes /metrics.
   #
   # Its own token rather than an API key: the scrape is a different
   # principal with a different lifecycle, and sharing one would make
@@ -1049,40 +1071,24 @@ monitorApi:
   # (TRUSTED_PROXY_CIDRS).
   #
   # The throttle has to identify a caller to bucket them. X-Forwarded-For
-  # is written by whoever connects, so honouring it from ANY peer lets a
-  # client rotate the header and get a fresh allowance per request --
-  # throttling nobody. Ignoring it entirely is worse in the other
-  # direction: every request through the Gateway arrives with Traefik's
-  # pod IP, all callers share one bucket, and a single attacker locks out
-  # everyone behind the ingress. So the header is believed only when the
-  # direct socket peer is a proxy this deployment put there.
+  # is written by whoever connects, so it is believed only when the
+  # direct socket peer is inside one of these CIDRs, and then read from
+  # the RIGHT: the client is the rightmost hop that is not itself a
+  # trusted proxy.
   #
-  # EMPTY INHERITS networkPolicy.nodeCIDRs below, rather than repeating
-  # those ranges here -- one place to widen or narrow the cluster's
-  # trusted address space.
+  # EMPTY (the default, since 2026-12-25): no proxy is trusted and the
+  # throttle keys on the socket peer. Behind the Gateway every external
+  # caller then shares the gateway pod's bucket, and that is cheap: the
+  # throttle only ever sees FAILED authentications (a valid key is never
+  # throttled), so the worst a key-guesser can do is make other
+  # key-guessers wait.
   #
-  # Be clear-eyed about what that default trusts: nodeCIDRs is RFC1918,
-  # which covers every in-cluster pod, not just the ingress controller.
-  # It stops forgery from OUTSIDE the cluster; it does not stop a
-  # compromised pod inside it from forging the header. Narrow this to the
-  # ingress controller's actual pod CIDR (e.g. ["10.42.0.0/16"], or the
-  # single /32 of the Traefik pod) to close that.
-  #
-  # Setting ["0.0.0.0/0", "::/0"] restores the pre-existing behaviour of
-  # believing every peer, if you need it.
-  # Cross-origin callers allowed to use this API from a browser
-  # (CORS_ALLOWED_ORIGINS). Empty = same-origin only: no
-  # Access-Control-Allow-Origin header is sent at all, which is what
-  # actually makes a browser refuse.
-  #
-  # The dashboard needs NO entry here: it calls /dash-api on its own
-  # origin and its nginx proxies server-side. This list is only for
-  # other browser apps you deliberately want to call the API directly,
-  # and each needs its own key.
-  #
-  # Was "*", which meant any page a cluster-adjacent user visited could
-  # call this API with a key obtained elsewhere.
-  corsAllowedOrigins: []
+  # It used to inherit networkPolicy.nodeCIDRs, i.e. all of RFC1918.
+  # That made every LAN client a trusted "proxy" (a homelab LAN is
+  # RFC1918 too), able to forge the hop to its left and pick its own
+  # bucket. Set this ONLY to your gateway's pod CIDR or address (e.g.
+  # ["10.42.0.0/16"] or the gateway pod's /32) if you want per-client
+  # buckets behind it.
   trustedProxyCIDRs: []
   # When true, this chart does NOT render
   # templates/monitor-api/auth-secret.yaml at all -- you're expected to

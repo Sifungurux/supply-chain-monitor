@@ -115,6 +115,41 @@ func TestWaitForJob_ReportsJobFailure(t *testing.T) {
 	}
 }
 
+type oomStatusChecker struct {
+	fakeStatusChecker
+	oom    bool
+	oomErr error
+}
+
+func (o *oomStatusChecker) JobOOMKilled(context.Context, string) (bool, error) {
+	return o.oom, o.oomErr
+}
+
+// SEC-2 / H-carry-1: an OOM-killed scanner Job must surface as a named
+// scan error -- which scan.go records in LastScanErrors and which blocks
+// that scanner's buckets from fix-detection -- rather than the generic
+// "crashed" guess.
+func TestWaitForJob_NamesAnOOMKill(t *testing.T) {
+	c := &oomStatusChecker{fakeStatusChecker: fakeStatusChecker{statuses: steps("failed")}, oom: true}
+	err := waitForJob(context.Background(), c, "scm-scan-x", "grype scan job", time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "grype scan job was OOM-killed") {
+		t.Fatalf("err = %v, want an OOM-killed error naming the job", err)
+	}
+	if reason, _ := ClassifyScanError(err.Error()); reason != "scan_oom_killed" {
+		t.Fatalf("classified as %q, want scan_oom_killed", reason)
+	}
+}
+
+// A failed lookup must not hide the failure: it falls back to the
+// generic message, which still fails the scan.
+func TestWaitForJob_OOMLookupErrorFallsBack(t *testing.T) {
+	c := &oomStatusChecker{fakeStatusChecker: fakeStatusChecker{statuses: steps("failed")}, oomErr: errors.New("forbidden")}
+	err := waitForJob(context.Background(), c, "scm-scan-x", "trivy scan job", time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "failed to run") {
+		t.Fatalf("err = %v, want the generic failure", err)
+	}
+}
+
 func TestWaitForJob_HonoursContextDeadline(t *testing.T) {
 	c := &fakeStatusChecker{statuses: steps("running")}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)

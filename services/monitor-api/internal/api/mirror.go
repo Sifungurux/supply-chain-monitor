@@ -123,7 +123,7 @@ func (h *handler) mirrorArtifact(ctx context.Context, a *artifact.Artifact) *art
 //
 // cosign's classic signatures live at a sibling `sha256-<digest>.sig`
 // TAG in the same repository, which is not an OCI referrer and so is not
-// something `oras copy --recursive` brings along. Verifying the mirrored
+// something `oras copy --include-referrers` brings along. Verifying the mirrored
 // copy would therefore find no signature and conclude "unsigned" for
 // every signed image in the fleet -- and per Artifact.Provenance's own
 // comment, a badge flipping to unsigned is an alarm nobody can act on.
@@ -148,11 +148,11 @@ func provenanceRef(a *artifact.Artifact) string {
 //
 // The comment above is right about cosign's CLASSIC signatures: a
 // sibling `sha256-<digest>.sig` TAG is not a referrer and `oras copy
-// --recursive` leaves it behind. It is NOT right about every signature.
+// --include-referrers` leaves it behind. It is NOT right about every signature.
 // A modern Sigstore bundle -- what actions/attest-build-provenance
 // pushes, media type
 // application/vnd.dev.sigstore.bundle.v0.3+json -- is attached as an OCI
-// REFERRER, and --recursive carries referrers; mirror.go's own copyArgs
+// REFERRER, and --include-referrers carries referrers; mirror.go's own copyArgs
 // comment says so.
 //
 // Measured rather than assumed (CI run 37614709186): this project's own

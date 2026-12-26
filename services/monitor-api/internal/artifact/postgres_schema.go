@@ -86,6 +86,34 @@ var schemaStatements = []string{
 	// DEFAULT '' matches "no failure reason set," the same convention
 	// every other optional string column on this table already uses.
 	`ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS last_scan_failure_reason TEXT NOT NULL DEFAULT ''`,
+	// Artifact.LastScanIncomplete, backfilled ONCE, when the column is
+	// first added, and failing closed. A full round stamps last_scan_at
+	// and (on errors) last_scan_error_at from one instant, so equality
+	// means the latest full round had errors. error_at LATER than
+	// last_scan_at means a later sbom-only round failed, and whether the
+	// full scan before it was complete is unknowable, so those rows read
+	// as incomplete until their next full scan clears them. Not re-run
+	// on later starts, where it would re-flag rows a clean full scan
+	// had since cleared.
+	// A findings submission also moves last_scan_at, possibly past the
+	// error, so a failed status or failure reason counts too: a clean
+	// full scan resets both.
+	// ponytail: a PARTIAL failure sets neither, so one hidden by a later
+	// submission still backfills as complete until its next full scan.
+	// error_at alone can't be used: it is never cleared, so it would
+	// flag every recovered artifact.
+	`DO $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = 'artifacts' AND column_name = 'last_scan_incomplete') THEN
+			ALTER TABLE artifacts ADD COLUMN last_scan_incomplete BOOLEAN NOT NULL DEFAULT false;
+			UPDATE artifacts SET last_scan_incomplete = true
+				WHERE last_scan_error_at >= last_scan_at OR status = 'failed' OR last_scan_failure_reason <> '';
+		END IF;
+	-- migrate() takes no lock: a second replica that passed the check
+	-- waits on the first's ALTER, then finds the column (and the
+	-- backfill) already committed.
+	EXCEPTION WHEN duplicate_column THEN NULL;
+	END $$`,
 	// Artifact.Unsafe existed on the model, was set at registration and
 	// rendered by the dashboard for months, and was never persisted --
 	// no column, absent from every INSERT, SELECT and UPDATE. So it was
@@ -395,6 +423,19 @@ var schemaStatements = []string{
 	// Cleanup deletes by artifact; expiry sweeps delete by time.
 	`CREATE INDEX IF NOT EXISTS scan_tokens_artifact_idx ON scan_tokens (artifact_id)`,
 	`CREATE INDEX IF NOT EXISTS scan_tokens_expires_idx ON scan_tokens (expires_at)`,
+	// (tool, mode) attribution -- see Finding.SourceModes. Backfilled
+	// for cve rows from the owning artifact's type: every stored cve
+	// finding came from a full scan of that type (the sbom sweep was
+	// never allowed to add attribution it could later be judged on).
+	// Idempotent: after the first run only rows an older pod rewrote
+	// during a version skew match, and ModesOf covers those until then.
+	`ALTER TABLE findings ADD COLUMN IF NOT EXISTS source_modes TEXT NOT NULL DEFAULT ''`,
+	`UPDATE findings f SET source_modes = (
+		SELECT string_agg(t || ':' || a.type, ', ' ORDER BY t)
+		FROM (SELECT DISTINCT trim(x) AS t FROM unnest(string_to_array(f.source, ',')) x WHERE trim(x) <> '') s
+	)
+	FROM artifacts a
+	WHERE a.id = f.artifact_id AND f.bucket = 'cve' AND f.source_modes = '' AND trim(f.source) <> ''`,
 }
 
 // optionalSchemaStatements are BEST EFFORT: a failure is logged and

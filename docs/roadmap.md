@@ -19,13 +19,13 @@ Work in the current phase, tracked to completion. Items graduate here from
 | H-1 | Scope split (`scan` vs `results:write`) + default-closed enforcement | 0 | done — also added `stage:write`, so a CI key never needs `admin` | #220 |
 | S-1 | Dashboard proxy: no master-key fallback, GET-only, ClusterIP, read-only scope | 0 | done | #221 |
 | S-4 | No master-key fallback in image scan Jobs; `token_mint_failed` + alert | 0 | done — refusal shipped earlier (#212/#213); the counter and alert followed | #217 |
-| S-2 | `make check-live-secrets` against every cluster that ever ran the chart | 0 | done — **not yet exercised against a live cluster** | #218 |
+| S-2 | `make check-live-secrets` against every cluster that ever ran the chart | 0 | done — exercised live 2026-12-25 on the k3d dev cluster: PASS, then FAIL on both planted credentials, then PASS after revert. **The rack has not been checked.** | #218 |
 | S-7 | Tekton examples use a scoped `ci` key | 0 | done — `register\|scan\|read\|stage:write`, no `admin` | #222 |
 | L-1 | Split `postgres_store.go` by concern, before H-2 | 0 | done — 2,350 lines into six files, no behaviour change | #219 |
 | H-3 | Provenance verification on; bundle support; dogfooded in CI; `require_provenance` | 1 | done — see below; "bundle support" landed as a scanner change, not the upload endpoint it was scoped as | #232, #234 |
 | S-8 | Registry credentials never on argv | 1 | done — the fallback is unexpressible, not merely unused | #241 |
 | S-9 | Loud warning when backups run unencrypted; `make backup-key` in quickstart | 1 | done | #240 |
-| H-5 | Per-source finding ownership in the SBOM sweep; trivy + grype re-evaluate | 1 | **partially done** — see below; the ownership half cannot be switched on | #242, #243 |
+| H-5 | Per-source finding ownership in the SBOM sweep; trivy + grype re-evaluate | 1 | **done 2026-12-25** — the ownership half is wired, on `(tool, mode)` attribution (H-new-3 of the 2026-12-23 review); see below | #242, #243 |
 | M-2 | CycloneDX SBOM+VEX export; fleet findings CSV; validated by a Dependency-Track import | 1 | done — validated against DT 4.14.6; see below for what DT cannot apply | #244, #254, #255 |
 
 **Phase 0 is complete.** Two things it did not finish, carried deliberately
@@ -34,17 +34,30 @@ rather than silently:
 - `make check-live-secrets` (S-2) has **never been run against a live cluster**.
   It is only a check once someone has watched it fail — set a throwaway role's
   password to the leaked value, confirm it reports the failure, revert.
+  **Done on the dev cluster (2026-12-25)**, and it needed a fix to work at all.
+  The first live run came back INCONCLUSIVE, because the check pod connects
+  before the CNI has programmed its IP into the Postgres NetworkPolicy, and
+  that rejection reads as "Connection refused". Both checks now retry
+  connection-level failures, never auth verdicts. Then `monitor_api`'s password
+  was set to the leaked value and a leaked API key was planted: both were
+  reported FAIL (exit 1), and the check went back to PASS after the revert.
+  **Still open: run it against the rack.**
 - Any artifact scanned while trivy was being OOM-killed is recorded `scanned`
   with **half its CVE coverage** and no failure reason (see #223). Those need a
   rescan; the status cannot tell you which they are.
+  **Mechanism closed, fleet rescan still open (2026-12-25):** an OOM-killed
+  scanner Job is now read from the kubelet's `terminated.reason` and recorded
+  as `scan_oom_killed` in `last_scan_errors`, with that scanner's buckets
+  blocked from fix-detection, so it can no longer pass silently.
+  `make rescan-before` re-queues every artifact last scanned before the fix.
+  **It has not been run against the rack**, and that is an ops step, not code.
 
 **Phase 1 is complete** (closed 2026-11-23), with one item carried
 rather than finished:
 
-- **H-5's ownership half** stays landed-but-unwired until findings are
-  attributed by `(tool, mode)`. That is a schema change plus a backfill,
-  scheduled as its own item, not a Phase 1 follow-up. Until then a fixed
-  CVE waits for a full scan to be marked fixed (see below).
+- **H-5's ownership half** shipped 2026-12-25 on `(tool, mode)`
+  attribution: the schema change plus backfill, scheduled by the
+  2026-12-23 review as H-new-3 (see below).
 - **M-2 has never carried a real decision**: the fleet has no
   `not_affected` or accepted findings, so the DT import is proven only
   with harness-marked ones.
@@ -58,32 +71,36 @@ probe rounds against cosign 3.1.3 established that it has **no
 `--bundle` flag** on `verify` or `verify-attestation`, so that design was
 never implementable with this binary; and that our SLSA attestation is
 already an OCI **referrer** that `oras copy --recursive` carries, so a
-mirrored copy verifies on its own. What shipped is the useful half:
+mirrored copy verifies on its own. (**2026-12-25:** the dogfooded
+"verified" was partly a cosign bug. Our images were attested but never
+`cosign sign`ed, and cosign ≤3.1.5's `verify` accepted any bundle from
+the trusted identity as a signature (GHSA-8984-84r5-8mvx). Under 3.1.7
+they read `unsigned`. publish-image now signs the image, as
+release-chart already signs the chart.) What shipped is the useful half:
 provenance tries the mirrored ref first and falls back to the original,
 removing an upstream round-trip per scan. A classic `sha256-<digest>.sig`
 tag still does not travel, which is why the fallback stays.
 
-**H-5 is partially delivered, and the remaining half is blocked on
-something the data model cannot currently express.** "trivy + grype
-re-evaluate" shipped: under `cveScanner: both` the nightly round now runs
-both tools instead of trivy alone, so grype's findings (4,557 of 46,728
-open here) are refreshed rather than left to rot. "Per-source finding
-ownership" also shipped as a mechanism — `RetainUnrunSources` keeps a
-round from resolving a finding whose scanner never ran — but it is
-**landed unwired**, because it is not sufficient to turn fix-detection on.
-
-`Finding.Source` records WHICH TOOL re-checked a finding, never WHICH
-MODE. The cve bucket is built by IMAGE-mode scans while the sweep is
-SBOM-mode, so a finding image-mode trivy took from a binary the SBOM does
-not describe is absent from SBOM-mode trivy's report while "trivy" is on
-record as having re-checked it. Full scanner coverage would resolve it
-anyway. Closing H-5 means attributing findings by `(tool, mode)` — a
-schema change plus a backfill for every stored finding — and that is a
-item in its own right, not a follow-up commit.
-
-Until then a genuinely-fixed CVE still waits for a full scan, which
-remains the right trade: a stale "open" is visible and self-corrects, a
-wrong "fixed" is invisible and does not.
+**H-5 is delivered: the ownership half runs on `(tool, mode)`
+attribution (2026-12-25, H-new-3).** `Finding.SourceModes` (column
+`source_modes`) records which tool reported a finding *and in which mode*:
+`trivy:image`, `grype:sbom`, and so on. Stored cve rows were backfilled from
+the artifact's type, and an empty value (a row an older pod wrote) reads as
+image-mode. The sbom sweep now has fix-detection on, through
+`RetainUnrunSources` keyed on `tool:mode` with the scanners that finished
+clean. A finding resolves only when every claim on it was re-checked in its
+own mode: claimed solely by sbom-mode tools that all ran, and absent. Every
+image-mode finding, every legacy row, and every finding whose scanner failed
+stays exactly as stored. Already-fixed and not_affected findings are never
+handed back as "still reported", so they are never reopened. What this buys
+is narrow by design. A CVE the sweep itself introduced (a new advisory
+matched against the stored SBOM) and later withdrawn or fixed now resolves
+at the next sweep instead of waiting for a full scan. An image-mode finding
+still waits for a full scan, and the constraint stands: a stale "open" is
+visible and self-corrects, a wrong "fixed" is invisible and does not. The
+same change fixed a narrowing seen live (Q-1): a full round where grype was
+OOM-killed rewrote "grype, trivy" to "trivy". `CarrySourcesForward` now
+also runs whenever a cve scanner failed.
 
 **M-2's Dependency-Track import needed two fixes the export alone did not
 show.** grype's "Negligible" severity is outside CycloneDX's enum and made
@@ -115,14 +132,14 @@ reaches **Accepted** — a Deferred item is never a review finding.
 | *new* | Versioned pluggable-scanner schema + conformance test + user-guide page | Phase 2 |
 | M-6 | modelscan as the first out-of-tree pluggable scanner | Phase 2 |
 | M-1 | Three policy fields + Kyverno external-data example — **not** the CEL engine (see Declined) | Phase 2 |
-| S-3 | In-process SSRF: fail closed on unresolvable hosts, dial vetted addresses only | Phase 2 |
+| S-3 | In-process SSRF: fail closed on unresolvable hosts, dial vetted addresses only | Phase 2 — **done 2026-12-25** (pulled forward by the 2026-12-23 review) for the `oras` points of use: `dialPin` fails closed at fetch time and pins the connection with `oras --resolve`/`--from-resolve`; registration stays tolerant. Residuals: registry-chosen redirects and token realms; and tools that dial a ref's host behind `ValidateRef` alone -- cosign (`sigstore.go`, in the API pod) and, with scan isolation off, in-process trivy/grype/pluggable scanners. Closing those needs an in-process registry client or a per-tool resolve override |
 | H-4 | Fleet gauges behind the metrics token + PrometheusRule alerts | Phase 3 |
-| S-5 | TLS in-cluster by default, ClusterIP, Postgres `verify-full`, `insecureDev` escape hatch | Phase 3 |
-| S-6 | Metrics token required when exposed; trusted-proxy CIDRs narrowed; throttle keyed on peer | Phase 3 |
+| S-5 | TLS in-cluster by default, ClusterIP, Postgres `verify-full`, `insecureDev` escape hatch | Phase 3 — **first slice done 2026-12-25** (pulled forward by the 2026-12-23 review): `monitorApi.tls.enabled` defaults on, plus the `BackendTLSPolicy` the Gateway needed to reach it (that also closes the rack's `/api` 503 once deployed; unverified on Envoy Gateway). monitor-api Service ClusterIP by default (`monitorApi.service.type`; it had been a hardcoded NodePort while README said ClusterIP) also done 2026-12-25. Still open: Postgres `verify-full`, and a single `insecureDev` switch (today: four `*.tls.enabled=false`) |
+| S-6 | Metrics token required when exposed; trusted-proxy CIDRs narrowed; throttle keyed on peer | Phase 3 — **done 2026-12-25** (pulled forward by the 2026-12-23 review). The chart refuses a published API (`monitorApi.service.type` ≠ ClusterIP) without `metricsToken`, and the Gateway never routes `/metrics`. The throttle keys on the socket peer unless that peer is a trusted proxy, and then on the rightmost *untrusted* XFF hop (it took the first value, which a client controls through Envoy). Unconfigured now trusts no proxy (it trusted all), and the chart no longer defaults the trusted set to the RFC1918 node CIDRs. It is empty unless set to the gateway's own range (follow-up after automated review: RFC1918 made every LAN client a proxy) |
 | L-3 | Blast-radius SQL view + endpoint | Phase 3 |
 | M-4 | Notification digest CronJob + issue-shaped webhook payload | Phase 3 |
 | M-5 | Dashboard: sparkline, top-risks panel, failed-scan recovery state | Phase 3 |
-| S-10 | Manual dashboard key override moves to `sessionStorage` | Phase 3 |
+| S-10 | Manual dashboard key override moves to `sessionStorage` | Phase 3 — **done 2026-12-25** (pulled forward by the 2026-12-23 review). The override (key and address) now lives in `sessionStorage`, and anything an older build left in `localStorage` is deleted on load |
 | L-2 | PITR/HA: document the CloudNativePG or WAL-G path only — **not** built by hand (see Declined) | Phase 3 |
 
 ## Declined

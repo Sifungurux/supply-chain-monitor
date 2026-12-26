@@ -3,6 +3,7 @@ package scanner
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -47,7 +48,7 @@ type GeneratedDocument struct {
 // scan-worker Job's /tmp scratch emptyDir (see k8sjob.NewScanJob),
 // since the rest of that pod's root filesystem is deliberately
 // read-only.
-func GenerateImageDocuments(ctx context.Context, rawJSON []byte, dir string) ([]GeneratedDocument, []error) {
+func GenerateImageDocuments(ctx context.Context, rawJSON []byte, dir, toolVersion string) ([]GeneratedDocument, []error) {
 	reportFile, err := os.CreateTemp(dir, "trivy-report-*.json")
 	if err != nil {
 		return nil, []error{fmt.Errorf("write trivy report for conversion: %w", err)}
@@ -69,6 +70,13 @@ func GenerateImageDocuments(ctx context.Context, rawJSON []byte, dir string) ([]
 	if content, err := runTrivyConvert(ctx, reportPath, "cyclonedx", "--scanners", "vuln"); err != nil {
 		errs = append(errs, fmt.Errorf("generate sbom: %w", err))
 	} else {
+		// Enriched before upload, never in storage (M-new-1). A failure
+		// keeps trivy's document as-is: a less complete SBOM beats none.
+		if enriched, eerr := EnrichCycloneDX(content, toolVersion); eerr != nil {
+			errs = append(errs, fmt.Errorf("enrich sbom (stored unenriched): %w", eerr))
+		} else {
+			content = enriched
+		}
 		docs = append(docs, GeneratedDocument{Kind: "sbom", ContentType: "application/vnd.cyclonedx+json", Content: content})
 	}
 
@@ -207,4 +215,102 @@ func DownloadDocument(ctx context.Context, apiBaseURL, apiKey, artifactID, kind,
 		return "", fmt.Errorf("download %s document: server returned an empty document", kind)
 	}
 	return f.Name(), nil
+}
+
+// SBOMToolName is how this service names itself in a generated SBOM's
+// metadata.tools.
+const SBOMToolName = "supply-chain-monitor"
+
+// EnrichCycloneDX adds the CISA 2026 SBOM minimum elements trivy's
+// CycloneDX output lacks and this service can truthfully supply:
+//
+//   - metadata.lifecycles [{phase: "post-build"}] (generation context):
+//     every generated SBOM here is derived from a built image;
+//   - this service in metadata.tools.components (tool name + version),
+//     next to trivy, which trivy already records.
+//
+// Nothing else is touched: components, hashes, licenses and the
+// dependency graph pass through as raw bytes, so ParseSBOMComponents
+// reads an enriched document exactly as it reads a plain one.
+// Idempotent. Author and signature are deliberately NOT supplied -- see
+// docs/operations.md, "SBOM conformance".
+//
+// ponytail: decodes the top level into raw messages, ~3x the document
+// in memory at peak; stream the rewrite if SBOMs outgrow the worker.
+func EnrichCycloneDX(doc []byte, toolVersion string) ([]byte, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &top); err != nil {
+		return doc, fmt.Errorf("parse cyclonedx: %w", err)
+	}
+	if string(top["bomFormat"]) != `"CycloneDX"` {
+		return doc, fmt.Errorf("not a CycloneDX document")
+	}
+	meta := map[string]json.RawMessage{}
+	if raw, ok := top["metadata"]; ok {
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			return doc, fmt.Errorf("parse metadata: %w", err)
+		}
+	}
+	if _, ok := meta["lifecycles"]; !ok {
+		meta["lifecycles"] = json.RawMessage(`[{"phase":"post-build"}]`)
+	}
+	if toolVersion == "" {
+		toolVersion = "unknown"
+	}
+	self := map[string]string{"type": "application", "name": SBOMToolName, "version": toolVersion}
+	tools := map[string]json.RawMessage{}
+	if raw, ok := meta["tools"]; ok && len(raw) > 0 && raw[0] == '{' {
+		if err := json.Unmarshal(raw, &tools); err != nil {
+			return doc, fmt.Errorf("parse metadata.tools: %w", err)
+		}
+	} else if ok {
+		// CycloneDX <1.5's legacy tools ARRAY: append in that shape.
+		var legacy []json.RawMessage
+		if err := json.Unmarshal(raw, &legacy); err != nil {
+			return doc, fmt.Errorf("parse metadata.tools: %w", err)
+		}
+		if !hasNamedEntry(legacy) {
+			b, _ := json.Marshal(map[string]string{"name": SBOMToolName, "version": toolVersion})
+			legacy = append(legacy, b)
+		}
+		meta["tools"], _ = json.Marshal(legacy)
+		tools = nil
+	}
+	if tools != nil {
+		var comps []json.RawMessage
+		if raw, ok := tools["components"]; ok {
+			if err := json.Unmarshal(raw, &comps); err != nil {
+				return doc, fmt.Errorf("parse metadata.tools.components: %w", err)
+			}
+		}
+		if !hasNamedEntry(comps) {
+			b, _ := json.Marshal(self)
+			comps = append(comps, b)
+		}
+		tools["components"], _ = json.Marshal(comps)
+		meta["tools"], _ = json.Marshal(tools)
+	}
+	var err error
+	if top["metadata"], err = json.Marshal(meta); err != nil {
+		return doc, err
+	}
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false) // keep purls/licenses byte-identical apart from whitespace
+	if err := enc.Encode(top); err != nil {
+		return doc, err
+	}
+	return out.Bytes(), nil
+}
+
+func hasNamedEntry(entries []json.RawMessage) bool {
+	for _, e := range entries {
+		var t struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(e, &t) == nil && t.Name == SBOMToolName {
+			return true
+		}
+	}
+	return false
 }

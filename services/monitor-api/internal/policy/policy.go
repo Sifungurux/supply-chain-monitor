@@ -72,7 +72,10 @@ type Policy struct {
 	// RequireScanWithinDays fails an artifact whose last scan is older
 	// than this many days -- and one that has never been scanned at
 	// all, which is the stricter reading and the correct one: "I have
-	// no idea what is in this" must not pass a freshness gate.
+	// no idea what is in this" must not pass a freshness gate. For the
+	// same reason it fails an artifact whose latest full scan was
+	// incomplete (Artifact.LastScanIncomplete): a scanner that failed
+	// contributed nothing to the findings the other rules judge.
 	RequireScanWithinDays int `json:"requireScanWithinDays,omitempty"`
 
 	// LicenseDenylist fails an artifact carrying any active
@@ -294,6 +297,15 @@ func Evaluate(p Policy, a artifact.Artifact, now time.Time) Result {
 			violations = append(violations, Violation{
 				Rule:   "requireScanWithinDays",
 				Detail: "artifact has never been scanned",
+			})
+		case a.LastScanIncomplete:
+			// An incomplete scan is not a valid recent scan: whatever
+			// scanner failed contributed nothing, so maxSeverity and the
+			// other rules would pass on partial evidence. Same stance as
+			// provenanceIsStale.
+			violations = append(violations, Violation{
+				Rule:   "requireScanWithinDays",
+				Detail: "the last full scan did not complete (at least one scanner failed; see last_scan_errors), so this policy would be judged on partial findings -- rescan the artifact",
 			})
 		default:
 			age := now.Sub(*a.LastScanAt)

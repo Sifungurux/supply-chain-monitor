@@ -1,3 +1,6 @@
+{{- if and (ne .Values.monitorApi.service.type "ClusterIP") (not .Values.monitorApi.metricsToken) }}
+{{- fail (printf "monitorApi.service.type=%s publishes the API -- /metrics included -- beyond the cluster, and monitorApi.metricsToken is empty, so fleet posture (malware/CVE counts, scan failure rates) would be readable by anyone who can reach a node. Set monitorApi.metricsToken (the ServiceMonitor picks it up), or keep the Service ClusterIP." .Values.monitorApi.service.type) }}
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -18,5 +21,12 @@ spec:
     - name: http
       port: 8080
       targetPort: 8080
-      nodePort: 30300
-  type: NodePort
+      {{- if eq .Values.monitorApi.service.type "NodePort" }}
+      nodePort: {{ .Values.monitorApi.service.nodePort }}
+      {{- end }}
+  # ClusterIP by DEFAULT, as README always said it was. It was a hardcoded
+  # NodePort, which published the whole API (/metrics included, and
+  # every key-guessing attempt) on every node of the cluster. Reach it
+  # with `make port-forward` or through the Gateway's /api route; set
+  # monitorApi.service.type=NodePort to publish it on purpose.
+  type: {{ .Values.monitorApi.service.type }}

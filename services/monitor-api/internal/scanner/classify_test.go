@@ -34,6 +34,11 @@ func TestClassifyScanError(t *testing.T) {
 			reason: "scan_timeout",
 		},
 		{
+			name:   "job oom killed",
+			raw:    `grype scan job for "cosign:latest": grype scan job was OOM-killed (container memory limit reached) -- findings incomplete`,
+			reason: "scan_oom_killed",
+		},
+		{
 			name:   "job crashed",
 			raw:    `trivy scan job for "cosign:latest": trivy scan job failed to run (crashed or was killed before producing a result)`,
 			reason: "scan_crashed",

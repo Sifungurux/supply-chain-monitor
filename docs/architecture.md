@@ -312,7 +312,7 @@ scan after that is a same-cluster pull of the exact bytes registered.
 
 **Mechanics** (`internal/scanner/mirror.go`, `internal/api/mirror.go`):
 
-- `oras copy --recursive` does the copy — the same binary already used
+- `oras copy --include-referrers` does the copy — the same binary already used
   for `oras pull`/`oras manifest fetch`, authenticating to both ends from
   the one merged docker config (`--from-registry-config` /
   `--to-registry-config`). Only the destination may be downgraded to
@@ -404,7 +404,7 @@ copy, and the fleet contains both:
 - A **modern Sigstore bundle** — what `actions/attest-build-provenance`
   pushes, media type
   `application/vnd.dev.sigstore.bundle.v0.3+json` — is attached as an OCI
-  **referrer**, and `oras copy --recursive` carries referrers. Measured
+  **referrer**, and `oras copy --include-referrers` carries referrers. Measured
   against this project's own image (CI run 37614709186): copied into a
   local `registry:2` with `copyArgs`' exact flags, the referrer arrived
   and `cosign verify-attestation` against the *copy* exited 0. It works
@@ -568,10 +568,31 @@ because the worker's image mode arrives via `ScanWithRaw`.
 `REF_HOST_ALLOWLIST` (`monitorApi.refHostAllowlist`) exempts named
 hosts; the chart populates it with this deployment's own `scm-registry`,
 which would otherwise be refused twice over -- it is both a cluster-DNS
-name and a `ClusterIP` in RFC1918 space. A host that doesn't resolve at
-all is allowed through (there is no address to reach, and an unreachable
-registry at registration time is routine here); the fetch fails on its
-own later.
+name and a `ClusterIP` in RFC1918 space. At **registration** a host that
+doesn't resolve is allowed through (an unreachable registry at
+registration time is routine here).
+
+**At fetch time it fails closed and the dial is pinned (S-3).** The three
+`oras` points of use (`RegistryFetcher.Fetch`, `OrasDigestResolver.Resolve`,
+`OrasMirror.Mirror`) call `dialPin` on the exact ref string `oras`
+receives. It resolves the host `oras` will dial (`docker.io` →
+`registry-1.docker.io`), refuses if that fails or if any answer is a
+blocked class, and passes `--resolve host:port:addr` (`--from-resolve`
+for the copy source). `oras` then connects to the address just vetted
+and never asks DNS itself, which closes the resolve-then-dial rebinding
+window on the in-process path, where `file`/`sarif` scans run with no
+Job egress policy around them. Verified on oras 1.5.0: a correct pin
+pulls, a pin to a dead address fails, so it really doesn't re-resolve.
+The key carries the port `oras` actually dials (80 under
+`--plain-http`). A key on the wrong port never matches, and the
+plain-HTTP first hop then goes wherever DNS says (measured).
+Residuals:
+- a hostile *registry* can still send `oras` to a host of its choosing
+  through a blob redirect or a token realm, which `oras` resolves itself;
+- cosign (`SigstoreScanner`, which runs in the API pod) and, with scan
+  isolation off, the in-process trivy/grype/pluggable scanners dial the
+  ref's host behind `ValidateRef` alone, with no pin.
+The monitor-api egress policy's metadata `except` is the floor for both.
 
 **Digest resolution.** `createArtifact`/`bulkCreateArtifacts` resolve
 `Ref`'s OCI content digest at registration time (`oras manifest fetch
@@ -616,19 +637,22 @@ The trade-off, stated plainly:
   The same goes for secrets and misconfigurations, which trivy derives
   from the image filesystem. It also does no digest backfill and no
   mirroring.
-- **It never resolves anything, including in the cve bucket.** The
-  round runs one scanner against the SBOM and reports only what that
-  finds, but the bucket it merges into was built by whatever
-  `cveScanner` selects -- with `both`, most of it is trivy scanning the
-  image filesystem directly. Measured on this project's own fleet:
-  35,195 of 46,728 open CVE findings are trivy-only, against 4,557
-  grype-only. With fix-detection left on, every trivy-only finding is
-  absent from the re-evaluation's results and gets marked "fixed" --
-  three quarters of the bucket silently resolved, nightly, on every
-  artifact. So the round may ADD and UPDATE, never RESOLVE. A
-  genuinely-fixed CVE stays open until the next full scan notices,
-  which is the right trade: a stale "open" is visible and self-corrects,
-  a wrong "fixed" is invisible and does not.
+- **It resolves only what it re-checked in its own mode.** The bucket
+  it merges into was built mostly by image-mode scans (measured on this
+  fleet: 35,195 of 46,728 open CVE findings trivy-only), and sbom-mode
+  trivy legitimately misses what image-mode trivy took from binaries the
+  SBOM does not describe. Merged naively, three quarters of the bucket
+  would be marked "fixed" nightly. So each cve finding carries
+  `source_modes`, its `tool:mode` claims (H-new-3; legacy rows
+  backfilled from the artifact type, an empty value read as image-mode).
+  The sweep runs `RetainUnrunSources` with the `tool:sbom` pairs whose
+  scanners finished clean. Every open finding with any claim the sweep
+  did not re-check is handed back as "still reported" and cannot resolve.
+  Fixed and not_affected findings are never handed back, so they cannot
+  reopen. In practice only a finding the sweep itself introduced, and
+  never seen by an image scan, can resolve at the next sweep. Everything
+  else waits for a full scan: a stale "open" is visible and
+  self-corrects, a wrong "fixed" is invisible and does not.
 - **Only the cve bucket is merged.** The other four buckets are not
   passed to `MergeFindings` at all, and this is load-bearing rather
   than tidy. Bucket affinity (`Bucket() "cve"`) governs only what a
@@ -693,7 +717,9 @@ has a working tool.
 ## API
 
 - `Authorization: Bearer <key>` required on every route except
-  `/healthz`, `/swagger`, `/openapi.yaml`, and CORS preflight `OPTIONS`
+  `/healthz`, `/readyz`, `/metrics` (gated by its own optional
+  `metricsToken` instead), `/swagger`, `/openapi.yaml`, and CORS
+  preflight `OPTIONS`
   — checked with `crypto/subtle.ConstantTimeCompare`. `API_KEY` is
   read once at startup and `monitor-api` refuses to start without it.
 - Every write endpoint caps its request body with
@@ -1042,7 +1068,7 @@ would reopen anything declined.
   unless `monitorApi.apiKeyScopesStrict` is explicitly `false`.
 - **Dashboard access is API access at the dashboard key's scope.** The
   key is no longer served to the browser -- `env.js` deliberately
-  carries no `apiKey`, and an nginx `location /dash-api/` inside the pod
+  carries no `apiKey`, and an nginx `location /dash-api/api/` (the API prefix only) inside the pod
   attaches `Authorization` server-side
   (`templates/dashboard/deployment.yaml`). But the proxy adds that
   header to *every* request it forwards, and it is reachable by anyone
@@ -1156,11 +1182,17 @@ would reopen anything declined.
   The summary cards and pipeline strip no longer have this problem —
   they read `GET /api/v1/stats`, which aggregates over the whole store
   in the backend.
-- `/healthz` reports the process, not its dependencies: it returns
-  `{"status":"ok"}` without touching Postgres, and backs both the
-  readiness and the liveness probe. Startup is covered (main.go blocks
-  on `connectStoreWithRetry` before listening), but a database that
-  goes away *after* startup leaves the pod Ready and serving 500s.
+- Health is split across two probes, on purpose. **Readiness** is
+  `/readyz`, which pings the store with a 2-second budget
+  (`readyProbeTimeout` in `internal/api/health.go`): a database that goes
+  away after startup takes the pod out of the Service until the ping
+  passes again, instead of leaving it Ready and serving 500s.
+  **Liveness** stays on `/healthz`, which checks only the process and
+  never Postgres. A liveness failure *kills* the container, so pointing
+  it at the database would turn a recoverable Postgres outage into
+  every monitor-api pod restarting in a loop for the duration. Startup
+  is covered separately: main.go blocks on `connectStoreWithRetry`
+  before listening. Neither probe needs an API key.
 - SARIF and pluggable scanners can't declare a single finding bucket,
   so a failure in either still conservatively blocks fix-detection for
   all five buckets that scan round.

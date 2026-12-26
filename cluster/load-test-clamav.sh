@@ -48,7 +48,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-API_BASE="${API_BASE:-http://localhost:8080}"
+# https by default: monitorApi.tls is on. `make ca-cert` and export
+# CURL_CA_BUNDLE=$PWD/scm-ca.crt first; plaintext deploys pass
+# API_BASE=http://localhost:8080.
+API_BASE="${API_BASE:-https://localhost:8080}"
 # No chart default to fall back to -- values.yaml's monitorApi.apiKey
 # is deliberately empty (see docs/operations.md's "Bringing your own secrets"), so
 # this must match whatever real value your cluster is actually running

@@ -190,11 +190,12 @@ spec:
               value: {{ join "," $caSecrets | quote }}
 {{- end }}
             - name: TRUSTED_PROXY_CIDRS
-              # Falls back to networkPolicy.nodeCIDRs so the cluster's
-              # trusted address space is defined once. See
-              # values.yaml's monitorApi.trustedProxyCIDRs for what that
-              # default does and does not protect against.
-              value: {{ join "," (default .Values.networkPolicy.nodeCIDRs .Values.monitorApi.trustedProxyCIDRs) | quote }}
+              # Empty by default: the failed-auth throttle keys on the
+              # socket peer. It used to fall back to networkPolicy.nodeCIDRs
+              # (all of RFC1918), which made every LAN client a "proxy"
+              # whose forged header picked its own bucket. See values.yaml's
+              # monitorApi.trustedProxyCIDRs.
+              value: {{ join "," .Values.monitorApi.trustedProxyCIDRs | quote }}
             - name: API_KEYS
               valueFrom:
                 secretKeyRef:

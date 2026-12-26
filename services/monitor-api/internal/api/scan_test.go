@@ -499,6 +499,43 @@ func TestScanArtifact_PartialFailureDoesNotMarkFindingsFixed(t *testing.T) {
 	}
 }
 
+// SEC-2 / H-carry-1, end to end through scanArtifact: with two CVE
+// scanners, one OOM-killed while the other succeeds, the artifact is
+// still "scanned" -- but the kill is named in LastScanErrors, and a CVE
+// only the dead scanner would have re-reported is NOT marked fixed.
+func TestScanArtifact_OOMKilledScannerIsRecordedAndBlocksFixDetection(t *testing.T) {
+	trivy := &sequenceScanner{
+		bucket: "cve",
+		results: [][]artifact.Finding{
+			{{ID: "CVE-2024-1", Severity: "high", Source: "trivy"}},
+			{},
+		},
+	}
+	grype := &sequenceScanner{
+		bucket: "cve",
+		results: [][]artifact.Finding{
+			{{ID: "CVE-2024-1", Severity: "high", Source: "grype"}},
+			{},
+		},
+		errs: []error{nil, errors.New(`grype scan job for "alpine:3.19": grype scan job was OOM-killed (container memory limit reached) -- findings incomplete`)},
+	}
+	h, store := newTestRouter(scanner.Registry{artifact.TypeImage: {trivy, grype}})
+	created := mustCreate(t, store, "alpine:3.19", artifact.TypeImage)
+
+	scanAndWait(t, h, store, created.ID)
+	_, scanned := scanAndWait(t, h, store, created.ID)
+	got := *scanned
+	if got.Status != artifact.StatusScanned {
+		t.Fatalf("status = %q, want scanned (one CVE scanner still ran)", got.Status)
+	}
+	if len(got.LastScanErrors) != 1 || !strings.Contains(got.LastScanErrors[0], "OOM-killed") {
+		t.Fatalf("LastScanErrors = %v, want the OOM kill named", got.LastScanErrors)
+	}
+	if len(got.CVEFindings) != 1 || got.CVEFindings[0].Status != artifact.FindingStatusOpen {
+		t.Fatalf("CVEFindings = %+v, want CVE-2024-1 still open: the OOM-killed scanner never re-checked it", got.CVEFindings)
+	}
+}
+
 // TestScanArtifact_FailureOnlyBlocksItsOwnBucket is the fix-detection
 // precision improvement over TestScanArtifact_PartialFailureDoesNotMarkFindingsFixed
 // just above: that test's doubles don't declare a bucket, so a failure
@@ -1393,6 +1430,10 @@ func (g *grypeSBOMLike) ScanForArtifact(_ context.Context, ref, artifactID strin
 
 func (g *grypeSBOMLike) Bucket() string { return "cve" }
 
+// Kind matches IsolatedGrypeScanner's, which is what the sweep's
+// (tool, mode) coverage is built from.
+func (g *grypeSBOMLike) Kind() string { return "grype" }
+
 func (g *grypeSBOMLike) observed() (artifactID string, scanFor, plain int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1911,5 +1952,132 @@ func TestScanArtifact_SBOMOnlyRecordsNoDuration(t *testing.T) {
 	if len(after.ScanDurationsMs) != 1 {
 		t.Errorf("scan_durations_ms = %v after an sbom-only round, want the full scan's single entry untouched",
 			after.ScanDurationsMs)
+	}
+}
+
+// H-new-3 end to end: the sweep resolves a finding only sbom-mode grype
+// ever claimed, once grype re-checks the same SBOM and it is gone; the
+// image-mode majority stays open through every sweep.
+func TestScanArtifact_SBOMOnlyResolvesOnlyItsOwnModesFindings(t *testing.T) {
+	trivyLike := &fakeScanner{findings: []artifact.Finding{{ID: "CVE-IMAGE", Severity: "high", Source: "trivy"}}}
+	reeval := &grypeSBOMLike{findings: []artifact.Finding{{ID: "CVE-SWEPT", Severity: "high", Source: "grype"}}}
+	h, store := newSBOMReevalRouter(scanner.Registry{artifact.TypeImage: {trivyLike}}, reeval)
+	created := mustCreate(t, store, "alpine:3.19", artifact.TypeImage)
+	if _, full := scanAndWait(t, h, store, created.ID); full.Status != artifact.StatusScanned {
+		t.Fatal("precondition: the full scan must succeed")
+	}
+	if err := store.SaveDocument(created.ID, artifact.DocumentKindSBOM, "application/json", []byte(`{}`)); err != nil {
+		t.Fatalf("SaveDocument: %v", err)
+	}
+	status := func(a *artifact.Artifact) map[string]artifact.Finding {
+		m := map[string]artifact.Finding{}
+		for _, f := range a.CVEFindings {
+			m[f.ID] = f
+		}
+		return m
+	}
+
+	_, first := scanModeAndWait(t, h, store, created.ID, "sbom-only")
+	if f := status(first)["CVE-SWEPT"]; f.Status != artifact.FindingStatusOpen || f.SourceModes != "grype:sbom" {
+		t.Fatalf("after sweep 1 CVE-SWEPT = %+v, want open grype:sbom", f)
+	}
+	if f := status(first)["CVE-IMAGE"]; f.SourceModes != "trivy:image" {
+		t.Fatalf("full-scan finding modes = %q, want trivy:image", f.SourceModes)
+	}
+
+	// Sweep 2 fails: nothing may resolve (the scanner did not re-check).
+	reeval.err = errors.New("grype OOM-killed")
+	reeval.findings = nil
+	_, failed := scanModeAndWait(t, h, store, created.ID, "sbom-only")
+	if f := status(failed)["CVE-SWEPT"]; f.Status != artifact.FindingStatusOpen {
+		t.Fatalf("a FAILED sweep resolved CVE-SWEPT: %+v", f)
+	}
+
+	// Sweep 3 runs clean and reports nothing.
+	reeval.err = nil
+	_, clean := scanModeAndWait(t, h, store, created.ID, "sbom-only")
+	got := status(clean)
+	if got["CVE-SWEPT"].Status != artifact.FindingStatusFixed {
+		t.Errorf("CVE-SWEPT = %q, want fixed -- sbom-mode grype re-checked the same SBOM and it is gone", got["CVE-SWEPT"].Status)
+	}
+	if got["CVE-IMAGE"].Status != artifact.FindingStatusOpen {
+		t.Errorf("CVE-IMAGE = %q, want open -- no sbom-mode scan can vouch for an image-mode finding", got["CVE-IMAGE"].Status)
+	}
+}
+
+// Q-1: a FULL round in which a CVE scanner failed must not narrow the
+// attribution of findings that scanner reported before.
+func TestScanArtifact_FailedCVEScannerKeepsItsAttribution(t *testing.T) {
+	trivyLike := &fakeScanner{findings: []artifact.Finding{{ID: "CVE-1", Severity: "high", Source: "trivy"}}}
+	grypeLike := &grypeSBOMLike{findings: []artifact.Finding{{ID: "CVE-1", Severity: "high", Source: "grype"}}}
+	h, store := newSBOMReevalRouter(scanner.Registry{artifact.TypeImage: {trivyLike, grypeLike}}, nil)
+	created := mustCreate(t, store, "alpine:3.19", artifact.TypeImage)
+	_, first := scanAndWait(t, h, store, created.ID)
+	if src := first.CVEFindings[0].Source; src != "grype, trivy" {
+		t.Fatalf("precondition: source = %q", src)
+	}
+	grypeLike.err = errors.New("grype OOM-killed")
+	grypeLike.findings = nil
+	_, second := scanAndWait(t, h, store, created.ID)
+	f := second.CVEFindings[0]
+	if f.Source != "grype, trivy" || f.SourceModes != "grype:image, trivy:image" {
+		t.Errorf("after grype failed: source=%q modes=%q, want grype kept", f.Source, f.SourceModes)
+	}
+}
+
+// The four cases LastScanIncomplete exists to tell apart. The sticky
+// LastScanErrors/LastScanErrorAt pair cannot: a failed sbom-only round
+// overwrites them identically whether the full scan before it was
+// complete or not (cases 3 and 4).
+func TestScanArtifact_LastScanIncompleteTracksTheLatestFullScan(t *testing.T) {
+	trivyLike := &fakeScanner{findings: []artifact.Finding{{ID: "CVE-1", Severity: "high", Source: "trivy"}}}
+	reeval := &grypeSBOMLike{findings: []artifact.Finding{{ID: "CVE-1", Severity: "high", Source: "grype"}}}
+	h, store := newSBOMReevalRouter(scanner.Registry{artifact.TypeImage: {trivyLike}}, reeval)
+	created := mustCreate(t, store, "alpine:3.19", artifact.TypeImage)
+	if err := store.SaveDocument(created.ID, artifact.DocumentKindSBOM, "application/json", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	step := func(name string, mode string, want bool) {
+		t.Helper()
+		var a *artifact.Artifact
+		if mode == "" {
+			_, a = scanAndWait(t, h, store, created.ID)
+		} else {
+			_, a = scanModeAndWait(t, h, store, created.ID, mode)
+		}
+		if a.LastScanIncomplete != want {
+			t.Fatalf("%s: LastScanIncomplete = %v, want %v (errors %q)", name, a.LastScanIncomplete, want, a.LastScanErrors)
+		}
+	}
+	trivyLike.err = errors.New("trivy OOM-killed")
+	step("1 full scan partial", "", true)
+	trivyLike.err = nil
+	step("2 full scan recovered", "", false)
+	reeval.err = errors.New("grype OOM-killed")
+	step("3 failed sweep after a clean full scan", "sbom-only", false)
+	trivyLike.err = errors.New("trivy OOM-killed")
+	step("4a full scan partial again", "", true)
+	step("4 failed sweep after a partial full scan", "sbom-only", true)
+}
+
+// panicsOnBucket fails, then panics when the scan loop asks which bucket
+// the failure blocks: a panic in the scan goroutine itself, not in a
+// scanner's own goroutine, so the scan's recover() handles it.
+type panicsOnBucket struct{ fakeScanner }
+
+func (p *panicsOnBucket) Bucket() string { panic("bucket exploded") }
+
+func TestScanArtifact_PanicMarksTheFullScanIncomplete(t *testing.T) {
+	trivyLike := &fakeScanner{findings: []artifact.Finding{{ID: "CVE-1", Severity: "high", Source: "trivy"}}}
+	boom := &panicsOnBucket{}
+	h, store := newSBOMReevalRouter(scanner.Registry{artifact.TypeImage: {trivyLike, boom}}, nil)
+	created := mustCreate(t, store, "alpine:3.19", artifact.TypeImage)
+	if _, a := scanAndWait(t, h, store, created.ID); a.LastScanIncomplete {
+		t.Fatalf("precondition: clean scan left LastScanIncomplete set (%q)", a.LastScanErrors)
+	}
+	boom.err = errors.New("scanner failed")
+	_, a := scanAndWait(t, h, store, created.ID)
+	if a.Status != artifact.StatusFailed || !a.LastScanIncomplete || a.LastScanErrorAt == nil {
+		t.Fatalf("after a panicked full scan: status=%s incomplete=%v errorAt=%v, want failed/true/set", a.Status, a.LastScanIncomplete, a.LastScanErrorAt)
 	}
 }

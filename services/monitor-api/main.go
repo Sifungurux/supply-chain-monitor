@@ -1078,7 +1078,7 @@ func captureImageDocuments(ctx context.Context, rawReport []byte) {
 		return
 	}
 
-	docs, genErrs := scanner.GenerateImageDocuments(ctx, rawReport, "/tmp")
+	docs, genErrs := scanner.GenerateImageDocuments(ctx, rawReport, "/tmp", buildVersion)
 	for _, err := range genErrs {
 		log.Printf("scan-worker: document generation for artifact %s: %v (non-fatal, scan result unaffected)", artifactID, err)
 	}
@@ -2469,15 +2469,13 @@ func runAPIServer() {
 			"length", len(apiKey), "recommended_minimum", 32)
 	}
 	// TRUSTED_PROXY_CIDRS decides whether X-Forwarded-For is believed
-	// when keying the failed-auth throttle. Empty keeps the original
-	// behaviour (every peer's header honoured) -- see
-	// api.ClientAddress for the trade-off that represents.
+	// when keying the failed-auth throttle. Empty trusts NO proxy, so
+	// the throttle keys on the socket peer (S-6; it used to mean
+	// "believe every peer's header") -- see api.ClientAddress.
 	//
-	// A parse error is FATAL rather than skipped: silently dropping a
-	// malformed entry could empty the set, and an empty set means
-	// "trust everyone's header". A typo would then widen trust while
-	// reading like a narrowing, which is the one way a security setting
-	// must not fail.
+	// A parse error is still FATAL rather than skipped: a set silently
+	// emptied by a typo would now throttle everyone behind the Gateway
+	// as one client, which is the opposite of what was asked for.
 	trustedProxies, err := api.ParseTrustedProxies(os.Getenv("TRUSTED_PROXY_CIDRS"))
 	if err != nil {
 		fatal("TRUSTED_PROXY_CIDRS is invalid", "err", err)
@@ -2485,7 +2483,7 @@ func runAPIServer() {
 	if trustedProxies.Configured() {
 		slog.Info("X-Forwarded-For is honoured only from trusted proxy CIDRs", "trusted_proxy_cidrs", os.Getenv("TRUSTED_PROXY_CIDRS"))
 	} else {
-		slog.Warn("TRUSTED_PROXY_CIDRS is unset -- X-Forwarded-For is honoured from ANY peer, so the failed-auth throttle can be evaded by rotating that header")
+		slog.Info("TRUSTED_PROXY_CIDRS is unset -- X-Forwarded-For is ignored and the failed-auth throttle keys on the socket peer; callers behind one proxy share a bucket")
 	}
 
 	if apiKeys.Enabled() {
@@ -3160,9 +3158,16 @@ func runAPIServer() {
 		// MinVersion pinned rather than left to the Go default, which
 		// has moved over releases: an explicit floor is a property of
 		// this deployment, not of whichever toolchain built it.
-		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		//
+		// GetCertificate rather than handing the paths to
+		// ListenAndServeTLS, which reads them once: see certReloader.
+		reloader, err := newCertReloader(certFile, keyFile)
+		if err != nil {
+			fatal("could not load the TLS serving certificate", "cert", certFile, "err", err)
+		}
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: reloader.GetCertificate}
 		slog.Info("monitor-api listening with TLS", "addr", listenAddr, "cert", certFile)
-		if err := srv.ListenAndServeTLS(certFile, keyFile); err != nil && err != http.ErrServerClosed {
+		if err := srv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
 			fatal("server error", "err", err)
 		}
 		return

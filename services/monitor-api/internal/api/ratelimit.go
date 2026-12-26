@@ -220,20 +220,25 @@ func (t TrustedProxies) Trusts(ip net.IP) bool {
 	return false
 }
 
-// ClientAddress is the key the failed-auth throttle buckets on.
+// ClientAddress is the key the failed-auth throttle buckets on (S-6:
+// "throttle keyed on peer").
 //
 // Rules, in order:
 //
-//   - No trusted CIDRs configured: X-Forwarded-For's first value when
-//     present, else the socket address. Unchanged from before this
-//     setting existed, so enabling the feature is opt-in and an
-//     unconfigured deployment behaves exactly as it did.
-//   - Socket peer inside a trusted CIDR: X-Forwarded-For's first value
-//     when present, else the socket address. The first value is the
-//     original client; later entries are proxies that appended
-//     themselves.
-//   - Socket peer NOT trusted: the socket address, and the header is
-//     ignored entirely. A forged X-Forwarded-For buys nothing.
+//   - No trusted CIDRs configured, or the socket peer is not inside one:
+//     the socket address. X-Forwarded-For is ignored entirely, because
+//     whoever connects writes it, and a header that picks the bucket
+//     lets a caller take a fresh bucket per request. Before S-6 an
+//     UNCONFIGURED deployment believed every peer's header; it now
+//     believes none.
+//   - Socket peer inside a trusted CIDR: walk X-Forwarded-For from the
+//     RIGHT, skipping hops that are themselves trusted proxies, and use
+//     the first one that is not. Each proxy APPENDS the address it saw,
+//     so the right end is what this deployment's proxies wrote and the
+//     left end is whatever the client sent. Envoy, the rack's gateway,
+//     appends to a client-supplied header, so taking the FIRST value
+//     (as this did before S-6) let a client forge its own bucket even
+//     through a trusted proxy.
 //
 // Returns the socket address on any parse failure, which is the
 // conservative direction: a caller shares a bucket rather than escaping
@@ -245,20 +250,37 @@ func ClientAddress(r *http.Request, trusted TrustedProxies) string {
 	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		host = h
 	}
-
-	if trusted.Configured() && !trusted.Trusts(net.ParseIP(host)) {
+	if !trusted.Trusts(net.ParseIP(host)) {
 		return host
 	}
 
-	xff := r.Header.Get("X-Forwarded-For")
-	if xff == "" {
-		return host
+	// Every header LINE, joined: a proxy that adds its own
+	// X-Forwarded-For line rather than appending to the client's would
+	// otherwise leave Get() reading only the client-written first line.
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	rightmost := ""
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop := strings.TrimSpace(hops[i])
+		if hop == "" {
+			continue
+		}
+		ip := net.ParseIP(hop)
+		if ip == nil {
+			// Not an address a proxy would have written: client-supplied.
+			return host
+		}
+		if rightmost == "" {
+			rightmost = hop
+		}
+		if !trusted.Trusts(ip) {
+			return hop
+		}
 	}
-	if i := strings.IndexByte(xff, ','); i >= 0 {
-		xff = xff[:i]
-	}
-	if first := strings.TrimSpace(xff); first != "" {
-		return first
+	// Every hop was a trusted address. Use the one the DIRECT peer
+	// wrote (rightmost), never the left end: further left is only as
+	// honest as the least careful hop before it.
+	if rightmost != "" {
+		return rightmost
 	}
 	return host
 }

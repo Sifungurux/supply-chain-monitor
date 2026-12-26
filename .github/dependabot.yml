@@ -47,11 +47,14 @@ updates:
   # (services/monitor-api/Dockerfile). Same reasoning as the actions
   # above: a digest pin is only as good as the process that revisits it.
   #
-  # This does NOT cover the four tool tarballs that Dockerfile
-  # downloads (trivy, oras, unpacker, grype) -- those are ARGs with
+  # This does NOT cover the five tools that Dockerfile downloads
+  # (trivy, oras, unpacker, grype, cosign) -- those are ARGs with
   # hand-maintained sha256 checksums, which no ecosystem parser
   # understands. Bumping those stays a manual step: change the version
   # and both digests together, from the release's own checksums.txt.
+  # NOTICING they are stale is automated, though: the weekly
+  # .github/workflows/tool-staleness.yml (cluster/check-tool-staleness.sh)
+  # fails while any of the five is behind its latest release.
   - package-ecosystem: docker
     directory: /services/monitor-api
     schedule:
