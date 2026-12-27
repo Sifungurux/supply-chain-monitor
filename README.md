@@ -153,10 +153,11 @@ helm install supply-chain-monitor ./charts/supply-chain-monitor \
 ```
 
 You need a `StorageClass` (Postgres, the registry, and the scanner DB caches
-all want PVCs), and cert-manager: by default the chart issues TLS for the
-Gateway, the registry, Postgres and the API from a private CA. Without
-cert-manager, set all four `*.tls.enabled` to `false` (see [In-cluster TLS
-for the API](docs/operations.md#in-cluster-tls-for-the-api)). For
+all want PVCs), the Kubernetes Gateway API CRDs (1.5 or newer: older ones
+reject the chart's 308 redirect), and cert-manager: by default the chart
+issues TLS for the Gateway, the registry, Postgres and the API from a private
+CA. Without cert-manager, set all four `*.tls.enabled` to `false` (see
+[In-cluster TLS for the API](docs/operations.md#in-cluster-tls-for-the-api)). For
 the GitOps path, see [docs/operations.md § GitOps
 (Flux)](docs/operations.md#gitops-flux).
 
@@ -324,3 +325,10 @@ services/monitor-api/          the Go service and its tests
 | [docs/tech-debt-audit.md](docs/tech-debt-audit.md) | What is knowingly unfinished, scored |
 | [docs/roadmap.md](docs/roadmap.md) | What is planned, what is deferred, and what was declined — with the trigger that would reopen each |
 | [docs/load-test-2026-08-13.md](docs/load-test-2026-08-13.md), `docs/scan-concurrency-*.md` | The measurements behind the capacity numbers above |
+
+## License
+
+Copyright (C) 2026 Jonas Kirk Pedersen.
+
+Supply Chain Monitor is licensed under the [GNU General Public License
+v3.0](LICENSE).

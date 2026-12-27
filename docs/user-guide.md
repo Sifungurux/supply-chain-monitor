@@ -2,7 +2,7 @@
 
 This guide is task-oriented: what each feature is *for*, and how to wire it into a pipeline. For per-feature configuration reference — every chart value, every flag — see [operations.md](operations.md) and [docs/architecture.md](architecture.md). This guide links into those rather than restating them.
 
-**Every example below was run.** Against the live development cluster, on 2026-08-21, at commit `fbf4918`. Outputs are pasted from the run, not composed. Where something could not be executed here, it says so inline — and says why.
+**Every example below was run.** Against the live development cluster, on 2026-08-21, at commit `fbf4918`. Outputs are pasted from the run, not composed. Sections 2 and 3 and the Tekton pipeline were run again on 2026-12-28 with chart 0.2.0, which serves the API over TLS. Where something could not be executed here, it says so inline — and says why.
 
 ---
 
@@ -45,11 +45,21 @@ Four things are worth internalising because they shape every integration:
 
 ## 2. Before you start
 
-**Address.** In-cluster, monitor-api is at `http://monitor-api.<namespace>.svc.cluster.local:8080`. From a laptop, port-forward:
+**Address.** In-cluster, monitor-api is at `https://monitor-api.<namespace>.svc.cluster.local:8080`. From a laptop, port-forward:
 
 ```bash
 kubectl port-forward -n supply-chain-monitor deploy/monitor-api 18080:8080
 ```
+
+**Certificate.** The API serves TLS from the chart's own private CA, which your machine does not trust yet. Save the CA certificate and point `curl` at it, in the shell you run the examples from:
+
+```bash
+kubectl get secret -n supply-chain-monitor scm-ca-tls \
+  -o jsonpath='{.data.ca\.crt}' | base64 -d > scm-ca.crt
+export CURL_CA_BUNDLE=$PWD/scm-ca.crt
+```
+
+That variable *replaces* curl's usual trust store, so unset it before you use `curl` for anything else. `Client sent an HTTP request to an HTTPS server` means the `https://` is missing. If you installed with `monitorApi.tls.enabled: false`, skip this step and use `http://` throughout.
 
 **Key.** Every `/api/v1` route needs a bearer token:
 
@@ -62,7 +72,7 @@ Keep the header as a bash *array*, not a string — a plain string silently trun
 
 ```bash
 AUTH=(-H "Authorization: Bearer $KEY")
-curl -s "${AUTH[@]}" localhost:18080/api/v1/stats
+curl -s "${AUTH[@]}" https://localhost:18080/api/v1/stats
 ```
 
 **Scopes.** Keys can be named per client and scoped to `read`, `register`, `scan`, `results:write`, `stage:write`, `documents:write` or `admin`. `scan` asks for a scan; submitting findings or VEX is `results:write`; replacing an SBOM needs `documents:write` **and** `results:write`, because the nightly re-evaluation resolves findings against it; moving an artifact between pipeline stages is `stage:write`. A denial is **403, not 401** — the credential is valid, it just may not do this. Enforcement is default-closed: a key with no entry in `monitorApi.apiKeyScopes` can do nothing. See [Operations § Per-client API keys](operations.md#per-client-api-keys).
@@ -78,7 +88,7 @@ curl -s "${AUTH[@]}" localhost:18080/api/v1/stats
 **Solves:** the pipeline knows what it produced; nothing else does. Registration is the handoff.
 
 ```bash
-curl -s -X POST localhost:18080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:18080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"public.ecr.aws/docker/library/nginx:1.27-alpine","type":"image"}'
 ```
@@ -120,7 +130,7 @@ Use `type: image` if you want the malware scan, and don't gate a pipeline on the
 The configured stages come from the deployment:
 
 ```bash
-curl -s "${AUTH[@]}" localhost:18080/api/v1/pipeline/stages
+curl -s "${AUTH[@]}" https://localhost:18080/api/v1/pipeline/stages
 ```
 
 ```json
@@ -128,7 +138,7 @@ curl -s "${AUTH[@]}" localhost:18080/api/v1/pipeline/stages
 ```
 
 ```bash
-curl -s -X POST "localhost:18080/api/v1/artifacts/$ID/stage" "${AUTH[@]}" \
+curl -s -X POST "https://localhost:18080/api/v1/artifacts/$ID/stage" "${AUTH[@]}" \
   -H 'Content-Type: application/json' -d '{"stage":"build"}'
 ```
 
@@ -146,14 +156,14 @@ curl -s -X POST "localhost:18080/api/v1/artifacts/$ID/stage" "${AUTH[@]}" \
 
 ```bash
 curl -s -o /dev/null -w 'HTTP %{http_code}\n' \
-  -X POST "localhost:18080/api/v1/artifacts/$ID/scan" "${AUTH[@]}"
+  -X POST "https://localhost:18080/api/v1/artifacts/$ID/scan" "${AUTH[@]}"
 # HTTP 202
 ```
 
 `202`, not `200`. The artifact goes to `status: "scanning"` and separate Jobs do the work. **Poll for the result — do not sleep and assume:**
 
 ```bash
-while [ "$(curl -s "${AUTH[@]}" "localhost:18080/api/v1/artifacts/$ID" | jq -r .status)" = scanning ]; do
+while [ "$(curl -s "${AUTH[@]}" "https://localhost:18080/api/v1/artifacts/$ID" | jq -r .status)" = scanning ]; do
   sleep 10
 done
 ```
@@ -163,7 +173,7 @@ Observed on this run: `scanning scanning scanned` — about 25 seconds for a sma
 ### Read the results
 
 ```bash
-curl -s "${AUTH[@]}" "localhost:18080/api/v1/artifacts/$ID"
+curl -s "${AUTH[@]}" "https://localhost:18080/api/v1/artifacts/$ID"
 ```
 
 ```
@@ -206,7 +216,7 @@ The policy on this deployment:
 ```
 
 ```bash
-curl -s "${AUTH[@]}" "localhost:18080/api/v1/artifacts/$ID/policy"
+curl -s "${AUTH[@]}" "https://localhost:18080/api/v1/artifacts/$ID/policy"
 ```
 
 ```json
@@ -234,7 +244,7 @@ And a real failure, from an artifact registered but never scanned:
 Send `expected_digest` and registration is refused if the registry disagrees:
 
 ```bash
-curl -s -X POST localhost:18080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:18080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"public.ecr.aws/docker/library/alpine:3.20","type":"image",
        "expected_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}'
@@ -257,7 +267,7 @@ To make this mandatory fleet-wide, set `REQUIRE_DIGEST` (see [Operations § Requ
 **Solves:** an artifact ref is caller-supplied, and the scanner pulls it. Without a check that is a confused deputy pointed at your metadata service.
 
 ```bash
-curl -s -X POST localhost:18080/api/v1/artifacts "${AUTH[@]}" \
+curl -s -X POST https://localhost:18080/api/v1/artifacts "${AUTH[@]}" \
   -H 'Content-Type: application/json' \
   -d '{"ref":"169.254.169.254/latest/meta-data:v1","type":"image"}'
 ```
@@ -280,7 +290,7 @@ There is a NetworkPolicy floor under this too — the application check bounds t
 Post an [OpenVEX](https://openvex.dev) document. Anything that writes OpenVEX to stdout (`vexctl`, a build step, `jq`) can pipe straight in:
 
 ```bash
-curl -s -X POST "localhost:18080/api/v1/artifacts/$ID/vex" "${AUTH[@]}" \
+curl -s -X POST "https://localhost:18080/api/v1/artifacts/$ID/vex" "${AUTH[@]}" \
   -H 'Content-Type: application/json' --data-binary @vex.json
 ```
 
@@ -349,7 +359,7 @@ Findings are enriched with CISA KEV and FIRST EPSS:
 Search when you don't have the exact id:
 
 ```bash
-curl -s "${AUTH[@]}" "localhost:18080/api/v1/findings?q=CVE-2024-58251&limit=3"
+curl -s "${AUTH[@]}" "https://localhost:18080/api/v1/findings?q=CVE-2024-58251&limit=3"
 ```
 
 ```json
@@ -367,7 +377,7 @@ curl -s "${AUTH[@]}" "localhost:18080/api/v1/findings?q=CVE-2024-58251&limit=3"
 Then get the actual artifacts:
 
 ```bash
-curl -s "${AUTH[@]}" "localhost:18080/api/v1/findings/CVE-2024-58251/artifacts?limit=3"
+curl -s "${AUTH[@]}" "https://localhost:18080/api/v1/findings/CVE-2024-58251/artifacts?limit=3"
 ```
 
 Returns full artifact objects — ref, digest, stage, and their findings — so you can see *where* each affected image sits in the pipeline, not just that it exists.
@@ -385,7 +395,7 @@ Returns full artifact objects — ref, digest, stage, and their findings — so 
 **Solves:** a CVE lands in a library before any scanner has a rule for it. You need the blast radius *now*.
 
 ```bash
-curl -s "${AUTH[@]}" "localhost:18080/api/v1/components?q=openssl&limit=3"
+curl -s "${AUTH[@]}" "https://localhost:18080/api/v1/components?q=openssl&limit=3"
 ```
 
 ```json
@@ -410,7 +420,7 @@ Licenses come along for free, which is what the license denylist gates on ([Oper
 ### What changed between builds?
 
 ```bash
-curl -s "${AUTH[@]}" "localhost:18080/api/v1/artifacts/$ID/components/diff"
+curl -s "${AUTH[@]}" "https://localhost:18080/api/v1/artifacts/$ID/components/diff"
 ```
 
 ```json
@@ -422,7 +432,7 @@ That empty result is honest and worth showing: this artifact has been scanned **
 ### Fleet summary
 
 ```bash
-curl -s "${AUTH[@]}" localhost:18080/api/v1/stats
+curl -s "${AUTH[@]}" https://localhost:18080/api/v1/stats
 ```
 
 ```json
@@ -446,7 +456,7 @@ These are **fleet-wide** counts computed in the database, not counts of whatever
 Every image scan captures a CycloneDX SBOM and a SARIF report:
 
 ```bash
-curl -s "${AUTH[@]}" "localhost:18080/api/v1/artifacts/$ID/documents/sbom"
+curl -s "${AUTH[@]}" "https://localhost:18080/api/v1/artifacts/$ID/documents/sbom"
 ```
 
 ```json
@@ -549,6 +559,8 @@ Then put the same value where the Tasks read it:
 kubectl -n supply-chain-monitor create secret generic scm-tekton-auth \
   --from-literal=API_KEY='<the same random string>'
 ```
+
+The Tasks also mount `ca.crt` from the chart's `scm-ca-tls` Secret, so they can verify the API's certificate. They mount that one key only: the same Secret holds the CA's private key, which a pipeline must never see. If you installed with `monitorApi.tls.enabled: false`, set each Task's `api` param to the `http://` address.
 
 Run the PipelineRun in a namespace the monitor-api ingress NetworkPolicy admits. In-namespace pods are admitted, which is why these run in `supply-chain-monitor` itself — and why the Secret is created there.
 
