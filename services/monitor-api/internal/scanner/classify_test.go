@@ -9,6 +9,12 @@ func TestClassifyScanError(t *testing.T) {
 		reason string
 	}{
 		{
+			// The file name must not decide the category.
+			name:   "partial malware scan",
+			raw:    `clamav could not check 3 of 9 files in the unpacked image (e.g. failed to open "/tmp/image/unauthorized: authentication required"): i/o timeout`,
+			reason: "scan_incomplete",
+		},
+		{
 			name:   "not found",
 			raw:    `trivy scan failed for "cosign:latest": image tag or digest not found in the registry -- check that the ref is correct`,
 			reason: "not_found",

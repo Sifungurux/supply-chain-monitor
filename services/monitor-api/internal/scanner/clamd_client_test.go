@@ -8,7 +8,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // startFakeClamd starts a local TCP listener speaking just enough of
@@ -211,5 +213,38 @@ func TestScanFileWithClamd_NonEOFReadErrorIsNotSwallowed(t *testing.T) {
 	_, err := scanFileWithClamd(context.Background(), addr, dir)
 	if err == nil {
 		t.Fatal("expected an error reading a directory as if it were a file, got nil")
+	}
+}
+
+// clamd answers with "... ERROR" when it could not scan what it was
+// sent. Anything but OK or FOUND used to be reported as clean.
+func TestScanFileWithClamd_ErrorReplyIsNotClean(t *testing.T) {
+	addr := startFakeClamd(t, func([]byte) string { return "INSTREAM size limit exceeded. ERROR" })
+
+	_, err := scanFileWithClamd(context.Background(), addr, writeTempFile(t, []byte("x")))
+	if err == nil || !strings.Contains(err.Error(), "size limit exceeded") {
+		t.Fatalf("err = %v, want clamd's own error", err)
+	}
+}
+
+// The deadline has to cover the whole exchange, not just the dial: a
+// clamd that accepts and never answers must not outlive the scan.
+func TestScanFileWithClamd_DeadlineCoversTheReply(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	addr := startFakeClamd(t, func([]byte) string { <-release; return "stream: OK" })
+	path := writeTempFile(t, []byte("x"))
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() { _, err := scanFileWithClamd(ctx, addr, path); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("want an error once the deadline passed")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting for clamd long after the deadline")
 	}
 }

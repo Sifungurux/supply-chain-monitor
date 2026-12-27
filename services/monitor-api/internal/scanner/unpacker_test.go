@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -278,16 +279,16 @@ printf 'irrelevant' > "$2/image/b.txt"
 	}
 }
 
-// One file's scan failing (not every file) must not fail the whole
-// Scan -- see UnpackerScanner.Scan's own "attempted > 0 && failed ==
-// attempted" comment: a single flaky file shouldn't discard findings
-// already collected from every other file that scanned successfully.
+// One file's scan failing (not every file) has to be reported: an image
+// with files nobody checked is not a clean image, and a nil error here
+// had the API record it as one. The findings from the files that WERE
+// checked must still come back with the error.
 // The fake clamd server below fails only the very first connection it
 // accepts (draining the client's INSTREAM chunks first, so the client's
 // writes don't race a connection reset, then closing without a reply --
 // a real reply-read failure, not a write-side one) and replies normally
 // to every connection after that.
-func TestUnpackerScanner_Scan_OneFailingFileDoesNotDiscardOtherFindings(t *testing.T) {
+func TestUnpackerScanner_Scan_OneFailingFileIsAnErrorButKeepsOtherFindings(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -334,7 +335,7 @@ func TestUnpackerScanner_Scan_OneFailingFileDoesNotDiscardOtherFindings(t *testi
 					// ReadString('\x00') fails, a real reply-read error.
 					return
 				}
-				_, _ = conn.Write([]byte("stream: OK\x00"))
+				_, _ = conn.Write([]byte("stream: Eicar-Test-Signature FOUND\x00"))
 			}(conn)
 		}
 	}()
@@ -347,14 +348,45 @@ printf 'b' > "$2/image/b-succeeds.txt"
 	s := newTestUnpackerScanner(t, ln.Addr().String(), script, 0)
 
 	findings, err := s.Scan(context.Background(), "ref")
-	if err != nil {
-		t.Fatalf("Scan: %v (want no error -- only one of two files failed)", err)
+	if err == nil || !strings.Contains(err.Error(), "clamav could not check 1 of 2 files") {
+		t.Fatalf("err = %v, want it to say 1 of 2 files was not checked", err)
 	}
-	// Neither file matched (the one that "succeeded" reported clean),
-	// so no findings either way -- this test is about the error being
-	// nil despite one real per-file failure, not about findings content.
-	if len(findings) != 0 {
-		t.Fatalf("findings = %+v, want none", findings)
+	if len(findings) != 1 {
+		t.Fatalf("findings = %+v, want the match from the file that was checked", findings)
+	}
+}
+
+// Files go to clamd several at a time: one by one, an ordinary node
+// image did not finish within the scan's deadline.
+func TestUnpackerScanner_Scan_FilesAreScannedConcurrently(t *testing.T) {
+	const files = 40
+	var mu sync.Mutex
+	inFlight, peak := 0, 0
+	addr := startFakeClamd(t, func([]byte) string {
+		mu.Lock()
+		inFlight++
+		peak = max(peak, inFlight)
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		return "stream: Eicar-Test-Signature FOUND"
+	})
+	s := newTestUnpackerScanner(t, addr, fmt.Sprintf(`
+mkdir -p "$2/image"
+i=0; while [ $i -lt %d ]; do printf x > "$2/image/$i"; i=$((i+1)); done
+`, files), 0)
+
+	findings, err := s.Scan(context.Background(), "ref")
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(findings) != files {
+		t.Errorf("%d findings, want one for each of the %d files", len(findings), files)
+	}
+	if peak < 2 || peak > clamdConcurrency {
+		t.Errorf("at most %d files in flight, want 2 to %d", peak, clamdConcurrency)
 	}
 }
 

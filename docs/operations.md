@@ -2640,6 +2640,13 @@ back alongside `registry.tls.enabled=false`), `UNPACKER_PUBLIC`,
 `UNPACKER_MAX_FILE_MB` (skip huge files
 when walking the unpacked image, default 100MB).
 
+Files go to ClamAV eight at a time. If any of them could not be checked,
+usually because the scan ran out of time, the artifact is marked
+`last_scan_incomplete` with "Malware scan incomplete: some files could
+not be checked", and whatever was found in the rest is still recorded.
+Files over `UNPACKER_MAX_FILE_MB` are skipped on purpose and do not
+count; the scan Job's log has the number (`files_skipped`).
+
 **The unpack+malware-scan step runs in its own Kubernetes Job, not
 inside `monitor-api`.** `unpacker`/`umoci` parse arbitrary,
 potentially-malicious image content — running that in the same
