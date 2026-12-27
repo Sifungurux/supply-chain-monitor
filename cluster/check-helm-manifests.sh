@@ -640,6 +640,31 @@ case "$all_templates" in
 	;;
 esac
 
+# == a renewed certificate reaches the registry and docker-auth ==
+#
+# Both read their certificate once, at startup. Without the restart, a
+# pod that outlives its certificate serves an expired one and every scan
+# fails, while the pod itself stays healthy.
+echo "== registry and docker-auth restart when their certificate is renewed =="
+for c in registry docker-auth; do
+	d="$(helm template scm-ci charts/supply-chain-monitor -s "templates/$c/deployment.yaml")"
+	case "$d" in
+	*"cp /tls/tls.crt /tmp/served.crt"*"cmp -s /tls/tls.crt /tmp/served.crt"*) ;;
+	*)
+		echo "ERROR: $c does not compare the certificate it started with to the mounted one." >&2
+		echo "       It would keep serving the old certificate after cert-manager renews it." >&2
+		exit 1
+		;;
+	esac
+	d="$(helm template scm-ci charts/supply-chain-monitor --set registry.tls.enabled=false -s "templates/$c/deployment.yaml")"
+	case "$d" in
+	*"/tls/tls.crt"*)
+		echo "ERROR: with registry.tls.enabled=false, $c still needs /tls/tls.crt and will not start." >&2
+		exit 1
+		;;
+	esac
+done
+
 # == postgres TLS is not half-configured ==
 #
 # The failure this catches reports NOTHING at runtime: the server

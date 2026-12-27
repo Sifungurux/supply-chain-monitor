@@ -35,6 +35,11 @@ spec:
         - name: docker-auth
           image: "{{ .Values.dockerAuth.image.repository }}:{{ .Values.dockerAuth.image.tag }}"
           imagePullPolicy: {{ .Values.dockerAuth.image.pullPolicy }}
+{{- if .Values.registry.tls.enabled }}
+          # docker_auth watches its config file but not its certificate:
+          # same restart-on-renewal as registry/deployment.yaml.
+          command: ["sh", "-c", 'cp /tls/tls.crt /tmp/served.crt && exec /docker_auth/auth_server "$@"', "sh"]
+{{- end }}
           args:
             - /config/config.yml
           ports:
@@ -64,8 +69,14 @@ spec:
               port: {{ .Values.dockerAuth.service.port }}
             initialDelaySeconds: 3
           livenessProbe:
+{{- if .Values.registry.tls.enabled }}
+            exec:
+              command: ["sh", "-c", "nc -z -w 3 127.0.0.1 {{ .Values.dockerAuth.service.port }} && cmp -s /tls/tls.crt /tmp/served.crt"]
+            timeoutSeconds: 5
+{{- else }}
             tcpSocket:
               port: {{ .Values.dockerAuth.service.port }}
+{{- end }}
             initialDelaySeconds: 5
           resources:
             {{- toYaml .Values.dockerAuth.resources | nindent 12 }}
