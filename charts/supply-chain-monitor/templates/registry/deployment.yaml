@@ -7,6 +7,16 @@ metadata:
     app: scm-registry
 spec:
   replicas: 1
+  # The PVC is ReadWriteOnce: a rolling update's new pod can land on
+  # another node and wait forever for a volume the old pod still holds.
+  # maxSurge 0 removes the old pod first. Not Recreate: changing the type
+  # makes helm upgrade fail on existing installs, because the cluster's
+  # defaulted rollingUpdate block is forbidden next to it.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app: scm-registry
@@ -32,6 +42,17 @@ spec:
         - name: registry
           image: "{{ .Values.registry.image.repository }}:{{ .Values.registry.image.tag }}"
           imagePullPolicy: {{ .Values.registry.image.pullPolicy }}
+{{- if .Values.registry.tls.enabled }}
+          # The registry reads its certificate once, at startup, so a pod
+          # older than the certificate's lifetime serves an expired one
+          # and every scan fails. Keep a copy of the one it started with;
+          # the liveness probe below restarts the container when
+          # cert-manager's renewal reaches the mount. Copied BEFORE the
+          # registry starts, so a renewal in between costs one extra
+          # restart rather than being missed.
+          command: ["sh", "-c", 'cp /tls/tls.crt /tmp/served.crt && exec /entrypoint.sh "$@"', "sh"]
+          args: ["/etc/distribution/config.yml"]
+{{- end }}
           ports:
             - containerPort: 5000
             - name: debug
@@ -117,9 +138,16 @@ spec:
               port: 5001
             initialDelaySeconds: 3
           livenessProbe:
+{{- if .Values.registry.tls.enabled }}
+            # Healthy, AND still serving the mounted certificate.
+            exec:
+              command: ["sh", "-c", "wget -q -T 3 -O /dev/null http://127.0.0.1:5001/debug/health && cmp -s /tls/tls.crt /tmp/served.crt"]
+            timeoutSeconds: 5
+{{- else }}
             httpGet:
               path: /debug/health
               port: 5001
+{{- end }}
             initialDelaySeconds: 5
           resources:
             {{- toYaml .Values.registry.resources | nindent 12 }}

@@ -528,6 +528,13 @@ private CA makes `oras`/`trivy`/`grype` stop trusting gcr.io, ghcr.io
 and docker.io, and every public-image scan fails. `SSL_CERT_DIR` is
 additive, so the private CA is trusted **alongside** the public roots.
 
+**Renewal restarts both.** The registry and `scm-docker-auth` read their
+certificate only at startup, so each one's liveness probe compares the
+certificate it started with to the mounted one, and Kubernetes restarts
+the container when they differ. Expect one short restart of each, 30 days
+before the old certificate expires. The restart shows up as `Liveness
+probe failed` in the pod's events.
+
 **From your own machine** the CA is not trusted, so export it first:
 
 ```bash
@@ -3633,6 +3640,12 @@ mount or a certificate whose SAN doesn't match the DSN host into
 monitor-api being unable to open its pool at all — a hard outage on the
 database path rather than a degraded one. The certificate already carries
 every DNS form of the service name, so it's a one-value change.
+
+**With `verify-full`, restart Postgres after each renewal**
+(`kubectl -n supply-chain-monitor rollout restart deploy/scm-postgres`).
+Postgres copies its certificate when the pod starts and does not pick up
+a renewed one by itself. `require` doesn't check the certificate, so the
+default keeps working with an expired one.
 
 To check it's actually on — that the *connection* is encrypted, not just
 that the server offers it:
