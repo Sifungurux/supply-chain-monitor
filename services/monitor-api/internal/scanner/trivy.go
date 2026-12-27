@@ -282,6 +282,18 @@ func (t *TrivyScanner) Scan(ctx context.Context, ref string) ([]artifact.Finding
 	return parseTrivyReport(output)
 }
 
+// trivyTimeoutArgs hands trivy what is left of the scan's own deadline.
+// Without it trivy stops after its default 5 minutes, however long the
+// scan is allowed to take. --timeout is a global flag, so it goes before
+// the subcommand.
+func trivyTimeoutArgs(ctx context.Context) []string {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return nil
+	}
+	return []string{"--timeout", time.Until(deadline).String()}
+}
+
 // ScanWithRaw is Scan plus the raw report ScanRaw returns, from a
 // single trivy invocation -- runScanWorker's image-mode branch
 // (main.go) needs both: the parsed findings every other caller gets
@@ -346,7 +358,7 @@ func (t *TrivyScanner) ScanRaw(ctx context.Context, ref string) ([]byte, error) 
 		defer cleanScanCache()
 	}
 
-	cmd := exec.CommandContext(ctx, "trivy", t.args(ref)...)
+	cmd := exec.CommandContext(ctx, "trivy", append(trivyTimeoutArgs(ctx), t.args(ref)...)...)
 
 	var stdout, stderr bytes.Buffer
 	if VerboseScanLogs {

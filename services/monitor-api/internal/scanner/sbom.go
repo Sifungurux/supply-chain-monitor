@@ -68,7 +68,7 @@ func (s *SBOMScanner) Scan(ctx context.Context, ref string) ([]artifact.Finding,
 		defer cleanScanCache()
 	}
 
-	cmd := exec.CommandContext(ctx, "trivy", s.args(ref)...)
+	cmd := exec.CommandContext(ctx, "trivy", append(trivyTimeoutArgs(ctx), s.args(ref)...)...)
 
 	var stdout, stderr bytes.Buffer
 	if VerboseScanLogs {

@@ -3325,9 +3325,9 @@ scan job for "mysql:8.0": timed out waiting for trivy scan job to complete: cont
 even though nothing is actually stuck -- it's a budget problem, not a
 hang. Two timeouts are involved: how long Kubernetes lets each
 scan-worker Job's pod run (`monitorApi.scanWorker.activeDeadlineSeconds`,
-default 600s), and how long the API handler itself waits for one to
+default 1200s), and how long the API handler itself waits for one to
 finish before giving up on the whole scan
-(`monitorApi.scanTimeoutSeconds`, default 660s, deliberately 60s above
+(`monitorApi.scanTimeoutSeconds`, default 1320s, deliberately 120s above
 the first). Both are sized for alpine/busybox-sized images; a heavier
 one (more OS packages for trivy to walk/query -- `mysql`, `postgres`, and
 similar images are common examples) plus real scheduling delay and CPU
@@ -3349,6 +3349,10 @@ keeps this handler from ever giving up on a scan before Kubernetes' own
 deadline would have killed a genuinely stuck Job, so a config that gets
 it backwards is rejected at startup instead of surfacing later as
 confusing, intermittent timeouts under load.
+
+The scan itself gets 90% of `activeDeadlineSeconds` (18 of the default
+20 minutes). The rest covers starting the pod and reporting an error
+before Kubernetes kills it.
 
 ### Debugging a specific scan-worker Job
 

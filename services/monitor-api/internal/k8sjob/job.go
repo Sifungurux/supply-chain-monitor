@@ -381,6 +381,11 @@ func scratchVolume(cfg ScanJobConfig) Volume {
 	}
 }
 
+// WorkerTimeoutEnv tells `monitor-api scan-worker` how many seconds its
+// scan may take. NewScanJob sets it for every Job, so a new isolated
+// scanner cannot forget it.
+const WorkerTimeoutEnv = "SCM_SCAN_TIMEOUT_SECONDS"
+
 // NewScanJob builds a hardened, single-container, single-run Job spec
 // for one scan-worker invocation. See ContainerSecurityContext and
 // PodSpec's field comments for what "hardened" means here concretely.
@@ -410,6 +415,12 @@ func NewScanJob(cfg ScanJobConfig) *Job {
 	// than anything visible when the Job starts.
 	if len(registryAuthSecrets()) > 0 || len(registryUserSecrets()) > 0 {
 		env = append(env, EnvVar{Name: "REGISTRY_AUTH_DIR", Value: registryAuthMountRoot})
+	}
+	// 90% of the Job's deadline: that clock starts before the pod does,
+	// so the rest covers scheduling and image pull and still leaves the
+	// worker time to report its own error before it is killed.
+	if cfg.ActiveDeadlineSeconds > 0 {
+		env = append(env, EnvVar{Name: WorkerTimeoutEnv, Value: strconv.FormatInt(cfg.ActiveDeadlineSeconds*9/10, 10)})
 	}
 	for _, sev := range cfg.SecretEnvVars {
 		env = append(env, EnvVar{
