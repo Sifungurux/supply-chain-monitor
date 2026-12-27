@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // writeFakeUnpacker writes a small shell script standing in for the
@@ -108,6 +109,43 @@ echo "$@" > ` + argvFile
 	if !strings.Contains(string(got), "--config /creds/dockerconfig.json") {
 		t.Errorf("argv = %q, want it to include \"--config /creds/dockerconfig.json\"", string(got))
 	}
+}
+
+// unpacker gives up after 10 minutes unless told otherwise, so the scan's
+// own budget has to reach it: a caller allowing longer would otherwise be
+// cut short by a limit nothing here configures.
+func TestUnpackerScanner_Scan_PassesTheRemainingBudgetAsTimeout(t *testing.T) {
+	addr := startFakeClamd(t, func([]byte) string { return "stream: OK" })
+	argvFile := filepath.Join(t.TempDir(), "argv.txt")
+	s := newTestUnpackerScanner(t, addr, `mkdir -p "$2/image"
+printf 'clean' > "$2/image/f.txt"
+printf '%s\n' "$@" > `+argvFile, 0)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	if _, err := s.Scan(ctx, "ref-does-not-matter:latest"); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+
+	raw, err := os.ReadFile(argvFile)
+	if err != nil {
+		t.Fatalf("read recorded argv: %v", err)
+	}
+	argv := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	for i, arg := range argv {
+		if arg != "--timeout" || i+1 == len(argv) {
+			continue
+		}
+		got, err := time.ParseDuration(argv[i+1])
+		if err != nil {
+			t.Fatalf("--timeout %q does not parse: %v", argv[i+1], err)
+		}
+		if got <= 19*time.Minute || got > 20*time.Minute {
+			t.Errorf("--timeout = %s, want what is left of the scan's 20m", got)
+		}
+		return
+	}
+	t.Errorf("argv = %q, want a --timeout", argv)
 }
 
 func TestUnpackerScanner_Scan_UnpackerFailureIsReturnedWithItsOutput(t *testing.T) {
