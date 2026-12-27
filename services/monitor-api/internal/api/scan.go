@@ -821,7 +821,7 @@ func (h *handler) scanHoldingSlot(a *artifact.Artifact, scanners []scanner.Scann
 	}
 	slog.Info("scan finished",
 		"artifact_id", id, "ref", updated.Ref,
-		"status", updated.Status, "scan_errors", len(updated.LastScanErrors),
+		"status", updated.Status, "scan_errors", len(scanErrors),
 		"duration_ms", elapsed.Milliseconds())
 
 	// Revoke this artifact's upload tokens now the scan is over. They
