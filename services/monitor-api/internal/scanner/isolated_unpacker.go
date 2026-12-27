@@ -77,8 +77,8 @@ type IsolatedUnpackerConfig struct {
 	// ActiveDeadlineSeconds bounds how long Kubernetes lets the Job's
 	// pod run before killing it outright, as a backstop in addition to
 	// the worker's own internal scan timeout (main.go's
-	// runScanWorker). Defaults to 330 (5m30s -- 30s more than the
-	// worker's own 5-minute timeout) if zero.
+	// runScanWorker), which k8sjob.NewScanJob sets to 90% of this.
+	// Defaults to 330 (5m30s) if zero.
 	ActiveDeadlineSeconds int64
 
 	CPURequest, MemoryRequest, EphemeralStorageRequest string

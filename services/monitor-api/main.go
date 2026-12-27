@@ -854,14 +854,11 @@ func runScanWorker() {
 	workerDockerConfigPath := writeDockerConfig(getenv("REGISTRY_ADDR", ""), os.Getenv("REGISTRY_USERNAME"), os.Getenv("REGISTRY_PASSWORD"), registryAuthDir())
 	exportDockerConfig(workerDockerConfigPath)
 
-	// Matches the scan timeout the API server itself used to apply
-	// in-process (see internal/api/scan.go) -- the Job's own
-	// activeDeadlineSeconds (the Job template built in internal/k8sjob,
-	// scoped by charts/supply-chain-monitor/templates/monitor-api/rbac.yaml's Role) is set a
-	// little longer than this as a
-	// backstop, so this context timeout is what actually fires first
-	// in the normal case.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	// Set by k8sjob.NewScanJob to a little less than the Job's own
+	// activeDeadlineSeconds, so this fires first and the error below
+	// still gets reported. 300 only applies to a worker started without
+	// it, e.g. by hand.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(getenvInt(k8sjob.WorkerTimeoutEnv, 300))*time.Second)
 	defer cancel()
 
 	var findings []artifact.Finding

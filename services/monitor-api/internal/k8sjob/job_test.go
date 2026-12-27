@@ -100,7 +100,7 @@ func TestNewScanJob(t *testing.T) {
 	}
 
 	// Env must be sorted for deterministic output.
-	if len(c.Env) != 2 || c.Env[0].Name != "CLAMAV_ADDR" || c.Env[1].Name != "SCM_SCAN_REF" {
+	if len(c.Env) != 3 || c.Env[0].Name != "CLAMAV_ADDR" || c.Env[1].Name != "SCM_SCAN_REF" || c.Env[2].Name != WorkerTimeoutEnv {
 		t.Fatalf("env = %+v, want sorted by key", c.Env)
 	}
 
