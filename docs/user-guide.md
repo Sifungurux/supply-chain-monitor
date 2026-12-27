@@ -104,6 +104,15 @@ The digest was resolved for you at registration — you did not supply it. That 
 
 That run registered `redis:7-alpine` and re-submitted the `nginx` above. The duplicate is **not** an error — it is the same bytes, already known.
 
+**Registering a Helm chart:** a chart pushed with `helm push` is only partly supported.
+
+| Registered as | What happens |
+|---|---|
+| `type: image` | ClamAV scans the chart's files. Trivy and Grype can't read a chart, so they fail on every scan. The artifact is always marked incomplete (`last_scan_incomplete`) and never passes a policy that sets `requireScanWithinDays`. |
+| `type: file` | Every scan fails with "oras pull produced no files", because chart layers carry no file name. |
+
+Use `type: image` if you want the malware scan, and don't gate a pipeline on the chart's own verdict. For CVEs, register the images the chart deploys.
+
 ### Say where it is
 
 **Solves:** "this image is in production" is a question people ask at 3am. Stage history answers it without archaeology.
