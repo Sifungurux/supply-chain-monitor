@@ -257,7 +257,10 @@ func (s *IsolatedUnpackerScanner) Scan(ctx context.Context, ref string) ([]artif
 		return nil, fmt.Errorf("scan job %q %w", name, err)
 	}
 	if result.Error != "" {
-		return nil, fmt.Errorf("%s", result.Error)
+		// With the findings: UnpackerScanner reports an error for a scan
+		// that only got through part of the image, and a match in that
+		// part is still a match.
+		return result.Findings, fmt.Errorf("%s", result.Error)
 	}
 	return result.Findings, nil
 }

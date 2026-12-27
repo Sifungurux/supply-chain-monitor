@@ -153,6 +153,25 @@ func TestIsolatedUnpackerScanner_Scan_WorkerReportedError(t *testing.T) {
 	}
 }
 
+// A scan that ran out of time reports an error AND what it found so
+// far. Dropping the findings would hide malware that was detected.
+func TestIsolatedUnpackerScanner_Scan_KeepsFindingsReportedWithAnError(t *testing.T) {
+	client := &fakeJobClient{
+		namespace:      "test-ns",
+		statusSequence: []jobStatusResult{{succeeded: true}},
+		podName:        "scm-scan-abc-xyz",
+		logs:           `{"findings":[{"id":"clamav-signature-match","source":"clamav"}],"error":"clamav could not check 1 of 2 files"}`,
+	}
+
+	findings, err := newScanner(t, client).Scan(context.Background(), "alpine:3.19")
+	if err == nil {
+		t.Fatal("expected the worker-reported error to surface")
+	}
+	if len(findings) != 1 {
+		t.Fatalf("findings = %+v, want the one the worker reported", findings)
+	}
+}
+
 func TestIsolatedUnpackerScanner_Scan_UnparseableLogs(t *testing.T) {
 	client := &fakeJobClient{
 		namespace:      "test-ns",

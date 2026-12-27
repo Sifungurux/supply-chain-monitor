@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/kirk-pedersen/supply-chain-monitor/monitor-api/internal/artifact"
@@ -70,6 +71,12 @@ func NewUnpackerScanner(clamAddr, unpackerBin string, insecure, public bool, max
 		dockerConfigPath: dockerConfigPath,
 	}
 }
+
+// clamdConcurrency is how many files one scan sends to clamd at a time.
+// One by one, node:18 (27,000 files) ran out of its 18 minutes with
+// clamd nearly idle. 8 stays below clamd's default MaxThreads (10), so
+// one scan cannot take every thread of a replica.
+const clamdConcurrency = 8
 
 // Bucket implements BucketAffinity: this scanner's findings always come
 // from scanFileWithClamd (same as ClamAVScanner) with Source: "clamav",
@@ -161,6 +168,18 @@ func (u *UnpackerScanner) Scan(ctx context.Context, ref string) ([]artifact.Find
 	var found, skipped, attempted, failed int
 	var lastErr error
 
+	// mu guards findings, failed and lastErr, which the goroutines below
+	// share. The other counters are only touched by the walk itself.
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, clamdConcurrency)
+	fail := func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		failed++
+		lastErr = err
+	}
+
 	walkErr := filepath.WalkDir(imageDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -168,37 +187,50 @@ func (u *UnpackerScanner) Scan(ctx context.Context, ref string) ([]artifact.Find
 		if d.IsDir() || !d.Type().IsRegular() {
 			return nil
 		}
+		found++
 		info, err := d.Info()
 		if err != nil {
-			return nil // skip files we can't stat rather than aborting the whole walk
+			// Not aborting the whole walk, but not checked either.
+			attempted++
+			fail(err)
+			return nil
 		}
-		found++
 		if info.Size() > u.maxFileSize {
 			skipped++
 			return nil
 		}
 
 		attempted++
-		result, scanErr := scanFileWithClamd(ctx, u.clamAddr, path)
-		if scanErr != nil {
-			failed++
-			lastErr = scanErr
-			return nil
-		}
-		if result.Found {
-			rel, relErr := filepath.Rel(imageDir, path)
-			if relErr != nil {
-				rel = path
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			result, scanErr := scanFileWithClamd(ctx, u.clamAddr, path)
+			if scanErr != nil {
+				fail(scanErr)
+				return
 			}
-			findings = append(findings, artifact.Finding{
-				ID:       "clamav-signature-match",
-				Severity: "critical",
-				Title:    fmt.Sprintf("%s: %s", rel, result.Signature),
-				Source:   "clamav",
-			})
-		}
+			if result.Found {
+				rel, relErr := filepath.Rel(imageDir, path)
+				if relErr != nil {
+					rel = path
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				findings = append(findings, artifact.Finding{
+					ID:       "clamav-signature-match",
+					Severity: "critical",
+					Title:    fmt.Sprintf("%s: %s", rel, result.Signature),
+					Source:   "clamav",
+				})
+			}
+		}()
 		return nil
 	})
+	// Before anything below reads the results, and before the deferred
+	// RemoveAll takes the files away.
+	wg.Wait()
 	if walkErr != nil {
 		return findings, fmt.Errorf("failed walking unpacked image: %w", walkErr)
 	}
@@ -235,6 +267,14 @@ func (u *UnpackerScanner) Scan(ctx context.Context, ref string) ([]artifact.Find
 	// unreachable for the whole run), surface that for the same reason.
 	if failed == attempted {
 		return findings, fmt.Errorf("clamav scan failed for all %d files in unpacked image (e.g. %w)", attempted, lastErr)
+	}
+
+	// Some files were checked and some were not, typically because the
+	// scan ran out of time. Still an error: nil would record the image as
+	// clean on the strength of the files that happened to come first. The
+	// findings go back with it, so a match is reported either way.
+	if failed > 0 {
+		return findings, fmt.Errorf("clamav could not check %d of %d files in the unpacked image (e.g. %w)", failed, attempted, lastErr)
 	}
 
 	return findings, nil

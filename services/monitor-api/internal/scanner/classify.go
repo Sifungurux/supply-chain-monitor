@@ -43,6 +43,13 @@ var classifiers = []struct {
 	reason, message string
 }{
 	{
+		// First, because the text goes on to quote a file name from the
+		// image, which must not be able to pick another category.
+		match:   func(s string) bool { return strings.HasPrefix(s, "clamav could not check ") },
+		reason:  "scan_incomplete",
+		message: "Malware scan incomplete: some files could not be checked",
+	},
+	{
 		match:   func(s string) bool { return strings.Contains(s, "not found in the registry") },
 		reason:  "not_found",
 		message: "Artifact not found in the registry",

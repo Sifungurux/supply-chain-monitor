@@ -42,6 +42,12 @@ func scanFileWithClamd(ctx context.Context, addr, path string) (clamdResult, err
 		return clamdResult{}, fmt.Errorf("failed to connect to clamav at %s: %w", addr, err)
 	}
 	defer conn.Close()
+	// DialContext's ctx only covers the dial.
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return clamdResult{}, fmt.Errorf("failed to set clamav deadline: %w", err)
+		}
+	}
 
 	if _, err := conn.Write([]byte("zINSTREAM\x00")); err != nil {
 		return clamdResult{}, fmt.Errorf("failed to start clamav stream: %w", err)
@@ -88,6 +94,11 @@ func scanFileWithClamd(ctx context.Context, addr, path string) (clamdResult, err
 
 	if strings.Contains(reply, "FOUND") {
 		return clamdResult{Found: true, Signature: strings.TrimSuffix(reply, " FOUND")}, nil
+	}
+	// Anything else is clamd saying it did not scan the file, e.g.
+	// "INSTREAM size limit exceeded. ERROR". That is not "clean".
+	if !strings.HasSuffix(reply, "OK") {
+		return clamdResult{}, fmt.Errorf("clamav did not scan the file: %q", reply)
 	}
 	return clamdResult{}, nil
 }
