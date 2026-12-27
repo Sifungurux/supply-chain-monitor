@@ -11,6 +11,10 @@ set -euo pipefail
 
 NAMESPACE="supply-chain-monitor"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=cluster/wait-for-job.sh
+. "$DIR/wait-for-job.sh"
+# A 156M backup (343M restored) took 100s on Longhorn.
+WAIT_SECONDS=1800
 BACKUP="${1:-}"
 
 if [ -z "$BACKUP" ]; then
@@ -89,12 +93,24 @@ fi
 sed -e "s|__BACKUP_FILE__|${BACKUP}|g" \
 	-e "s|__PGSSLMODE__|${PGSSLMODE:-require}|g" \
 	"$DIR/postgres-restore-job.template.yaml" | kubectl -n "$NAMESPACE" apply -f -
-kubectl -n "$NAMESPACE" wait --for=condition=complete --timeout=120s job/scm-postgres-restore || {
-	echo "restore job did not complete -- logs:" >&2
-	kubectl -n "$NAMESPACE" logs job/scm-postgres-restore || true
+echo "restoring -- this can take several minutes"
+rc=0
+wait_for_job "$NAMESPACE" scm-postgres-restore "$WAIT_SECONDS" || rc=$?
+kubectl -n "$NAMESPACE" logs job/scm-postgres-restore || true
+case "$rc" in
+0) ;;
+1)
+	echo "ERROR: the restore job FAILED -- see its log above." >&2
 	exit 1
-}
-kubectl -n "$NAMESPACE" logs job/scm-postgres-restore
+	;;
+*)
+	# Not a failure: running this script again deletes the job, which
+	# would kill a restore that is merely slow, halfway through.
+	echo "ERROR: the restore job is STILL NOT FINISHED after ${WAIT_SECONDS}s. Do not re-run this yet." >&2
+	echo "  Follow it: kubectl -n ${NAMESPACE} logs -f job/scm-postgres-restore" >&2
+	exit 1
+	;;
+esac
 kubectl -n "$NAMESPACE" delete job scm-postgres-restore --ignore-not-found >/dev/null
 if [ -n "$KEYFILE" ]; then
 	cleanup_key
