@@ -3028,8 +3028,9 @@ are, so rescan everything whose last full scan predates the fix:
 
 ```bash
 make port-forward   # in another terminal
-SCM_API=http://localhost:8080 API_KEY=<key with read+scan> DRY_RUN=1 make rescan-before   # list only
-SCM_API=http://localhost:8080 API_KEY=<key with read+scan> make rescan-before
+make ca-cert && export CURL_CA_BUNDLE=$PWD/scm-ca.crt
+API_KEY=<key with read+scan> DRY_RUN=1 make rescan-before   # list only
+API_KEY=<key with read+scan> make rescan-before
 ```
 
 `BEFORE=<RFC3339>` moves the cutoff. The script waits out every

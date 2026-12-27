@@ -56,6 +56,11 @@
 # PipelineRun must run in a namespace the monitor-api ingress
 # NetworkPolicy admits -- which is why the examples run in
 # supply-chain-monitor itself, and why the Secret is created there.
+#
+# They verify the API's certificate against the chart's CA, mounting
+# ONLY ca.crt from scm-ca-tls: the same Secret holds the CA's private
+# key. With monitorApi.tls.enabled=false the mount is empty (optional)
+# and the `api` param has to be the http:// address.
 ---
 apiVersion: tekton.dev/v1
 kind: Task
@@ -78,12 +83,20 @@ spec:
       default: ""
     - name: api
       type: string
-      default: http://monitor-api.supply-chain-monitor.svc.cluster.local:8080
+      default: https://monitor-api.supply-chain-monitor.svc.cluster.local:8080
   results:
     - name: artifact-id
       description: The registered artifact's id.
     - name: digest
       description: The digest monitor-api resolved for the ref.
+  volumes:
+    - name: scm-ca
+      secret:
+        secretName: scm-ca-tls
+        optional: true
+        items:
+          - key: ca.crt
+            path: ca.crt
   steps:
     - name: register
       image: public.ecr.aws/docker/library/alpine:3.20
@@ -96,6 +109,13 @@ spec:
               # the header of this file for how to mint this one.
               name: scm-tekton-auth
               key: API_KEY
+        # The API's certificate comes from the chart's private CA.
+        - name: CURL_CA_BUNDLE
+          value: /scm-ca/ca.crt
+      volumeMounts:
+        - name: scm-ca
+          mountPath: /scm-ca
+          readOnly: true
       script: |
         #!/bin/sh
         set -eu
@@ -165,7 +185,15 @@ spec:
       description: One of the configured PIPELINE_STAGES, e.g. build, test, deploy.
     - name: api
       type: string
-      default: http://monitor-api.supply-chain-monitor.svc.cluster.local:8080
+      default: https://monitor-api.supply-chain-monitor.svc.cluster.local:8080
+  volumes:
+    - name: scm-ca
+      secret:
+        secretName: scm-ca-tls
+        optional: true
+        items:
+          - key: ca.crt
+            path: ca.crt
   steps:
     - name: stage
       image: public.ecr.aws/docker/library/alpine:3.20
@@ -178,6 +206,13 @@ spec:
               # the header of this file for how to mint this one.
               name: scm-tekton-auth
               key: API_KEY
+        # The API's certificate comes from the chart's private CA.
+        - name: CURL_CA_BUNDLE
+          value: /scm-ca/ca.crt
+      volumeMounts:
+        - name: scm-ca
+          mountPath: /scm-ca
+          readOnly: true
       script: |
         #!/bin/sh
         set -eu
@@ -205,10 +240,18 @@ spec:
       default: "600"
     - name: api
       type: string
-      default: http://monitor-api.supply-chain-monitor.svc.cluster.local:8080
+      default: https://monitor-api.supply-chain-monitor.svc.cluster.local:8080
   results:
     - name: status
       description: The artifact's status when polling stopped.
+  volumes:
+    - name: scm-ca
+      secret:
+        secretName: scm-ca-tls
+        optional: true
+        items:
+          - key: ca.crt
+            path: ca.crt
   steps:
     - name: scan-and-wait
       image: public.ecr.aws/docker/library/alpine:3.20
@@ -221,6 +264,13 @@ spec:
               # the header of this file for how to mint this one.
               name: scm-tekton-auth
               key: API_KEY
+        # The API's certificate comes from the chart's private CA.
+        - name: CURL_CA_BUNDLE
+          value: /scm-ca/ca.crt
+      volumeMounts:
+        - name: scm-ca
+          mountPath: /scm-ca
+          readOnly: true
       script: |
         #!/bin/sh
         set -eu
@@ -293,7 +343,15 @@ spec:
       type: string
     - name: api
       type: string
-      default: http://monitor-api.supply-chain-monitor.svc.cluster.local:8080
+      default: https://monitor-api.supply-chain-monitor.svc.cluster.local:8080
+  volumes:
+    - name: scm-ca
+      secret:
+        secretName: scm-ca-tls
+        optional: true
+        items:
+          - key: ca.crt
+            path: ca.crt
   steps:
     - name: gate
       image: public.ecr.aws/docker/library/alpine:3.20
@@ -306,6 +364,13 @@ spec:
               # the header of this file for how to mint this one.
               name: scm-tekton-auth
               key: API_KEY
+        # The API's certificate comes from the chart's private CA.
+        - name: CURL_CA_BUNDLE
+          value: /scm-ca/ca.crt
+      volumeMounts:
+        - name: scm-ca
+          mountPath: /scm-ca
+          readOnly: true
       script: |
         #!/bin/sh
         set -eu
