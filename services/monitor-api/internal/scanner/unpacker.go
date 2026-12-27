@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/kirk-pedersen/supply-chain-monitor/monitor-api/internal/artifact"
 )
@@ -89,6 +90,12 @@ func (u *UnpackerScanner) Scan(ctx context.Context, ref string) ([]artifact.Find
 	defer os.RemoveAll(tmpDir)
 
 	args := []string{"--output-dir", tmpDir}
+	// unpacker (0.10.0+) stops itself after 10 minutes by default. The
+	// scan's own deadline is the one that should decide, so hand over
+	// what is left of it.
+	if deadline, ok := ctx.Deadline(); ok {
+		args = append(args, "--timeout", time.Until(deadline).String())
+	}
 	// Scoped to the in-cluster registry rather than applied to every
 	// pull: UNPACKER_INSECURE exists for a plain-HTTP scm-registry, and
 	// before this it also downgraded transport for docker.io and every

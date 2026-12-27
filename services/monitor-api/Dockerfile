@@ -172,9 +172,14 @@ ARG ORAS_SHA256_ARM64=26a0cc897d9237b828c997b767d096798cdb46184183e20765d623edaf
 # itself existed to fix -- an OCI image index, where an earlier version
 # unpacked to nothing at all. Both extract 94 files / 11860K from
 # public.ecr.aws/docker/library/alpine:3.20 and exit 0.
-ARG UNPACKER_VERSION=0.9.1
-ARG UNPACKER_SHA256_AMD64=5cb34f20f32ef833361cd9213c3881448ebb755e44283bc726b6db8127b9eea6
-ARG UNPACKER_SHA256_ARM64=118d64bfbda824099a61f05101d81717c9f43e0133ff342f751b8e2bcf9e192a
+#
+# 0.10.0 IS A SECURITY FIX: with 0.9.1 a malicious image could delete
+# files next to the directory it was unpacked into. It also adds a
+# --timeout flag, which internal/scanner/unpacker.go passes, so do not
+# go back below 0.10.0 without removing that.
+ARG UNPACKER_VERSION=0.10.0
+ARG UNPACKER_SHA256_AMD64=4aa7b3a4b4ac0412434101ac9feac2992fda227c2133e6bbfe0389246e4450ed
+ARG UNPACKER_SHA256_ARM64=f21379afad0832565cf5a3f7804b5c9cfa1497d400c33d99fb495e6436b0480d
 
 # github.com/anchore/grype: alternative CVE scanner to trivy, selectable
 # via monitorApi.cveScanner (internal/scanner/grype.go).
