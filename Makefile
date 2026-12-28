@@ -405,6 +405,7 @@ check-go-image-pin:
 # cluster/test-backup-scripts.sh's header for the outage that makes
 # this worth a CI job of its own. Needs docker; no cluster, no database.
 test-backup-scripts:
+	./cluster/test-wait-for-job.sh
 	./cluster/test-backup-scripts.sh
 
 vulncheck:
