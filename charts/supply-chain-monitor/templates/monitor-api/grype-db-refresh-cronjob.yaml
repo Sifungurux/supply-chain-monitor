@@ -89,6 +89,12 @@ spec:
                       -exec rm -rf {} + 2>/dev/null || true
                   fi
                   grype db update
+                  # The one place the DB is checked against its hash: scans
+                  # skip that (GrypeDBConfig.SkipHashValidation). Age is not
+                  # checked, so a late upstream DB does not fail this Job. A
+                  # bad DB is deleted, so scans fail instead of using it and
+                  # this Job's retry downloads a fresh one.
+                  GRYPE_DB_VALIDATE_AGE=false grype db status || { grype db delete; exit 1; }
                   # The 0700-directory problem this used to solve is
                   # mostly gone now that this Job runs as 65534 -- the
                   # same uid the scan-worker runs as -- so every

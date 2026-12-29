@@ -36,6 +36,13 @@ type GrypeDBConfig struct {
 	// SkipDBUpdate/SkipJavaDBUpdate true regardless of what the
 	// in-process fallback does.
 	SkipAgeValidation bool
+	// SkipHashValidation stops grype hashing its whole DB (~4 GB) before
+	// every scan (GRYPE_DB_VALIDATE_BY_HASH_ON_START=false). Only for a
+	// shared cache whose primer/refresh Job runs `grype db status` after
+	// each download, which is where the hash is checked instead. Needs
+	// the grype patch in the Dockerfile: released grype ignores this
+	// (anchore/grype#3946).
+	SkipHashValidation bool
 }
 
 // env returns the GRYPE_DB_* overrides this config implies, to append
@@ -52,6 +59,9 @@ func (db GrypeDBConfig) env() []string {
 	}
 	if db.SkipAgeValidation {
 		env = append(env, "GRYPE_DB_VALIDATE_AGE=false")
+	}
+	if db.SkipHashValidation {
+		env = append(env, "GRYPE_DB_VALIDATE_BY_HASH_ON_START=false")
 	}
 	return env
 }

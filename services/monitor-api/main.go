@@ -946,9 +946,10 @@ func runScanWorker() {
 		// Same "always skip, freshness is the primer/refresh Job's
 		// problem" reasoning.
 		grypeDB := scanner.GrypeDBConfig{
-			SkipDBUpdate:      true,
-			SkipAgeValidation: true,
-			CacheDir:          getenv("GRYPE_CACHE_DIR", "/grype-cache"),
+			SkipDBUpdate:       true,
+			SkipAgeValidation:  true,
+			SkipHashValidation: true,
+			CacheDir:           getenv("GRYPE_CACHE_DIR", "/grype-cache"),
 		}
 		plainHTTP := getenvBool("FETCH_PLAIN_HTTP", true)
 		// Same writeDockerConfig helper the default (unpacker) branch
