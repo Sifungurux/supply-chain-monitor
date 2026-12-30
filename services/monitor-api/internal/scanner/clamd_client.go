@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"strings"
 )
@@ -26,7 +25,12 @@ type clamdResult struct {
 // signature. Shared by ClamAVScanner (standalone `file` artifacts) and
 // UnpackerScanner (one call per file inside an unpacked image).
 func scanFileWithClamd(ctx context.Context, addr, path string) (clamdResult, error) {
-	if addr == "" {
+	return newClamdPool(addr).scanFile(ctx, path)
+}
+
+// scanFile is scanFileWithClamd on a pool shared by many files.
+func (p *clamdPool) scanFile(ctx context.Context, path string) (clamdResult, error) {
+	if p.addr == "" {
 		return clamdResult{}, fmt.Errorf("clamav address not configured")
 	}
 
@@ -36,10 +40,9 @@ func scanFileWithClamd(ctx context.Context, addr, path string) (clamdResult, err
 	}
 	defer f.Close()
 
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	conn, err := p.dial(ctx)
 	if err != nil {
-		return clamdResult{}, fmt.Errorf("failed to connect to clamav at %s: %w", addr, err)
+		return clamdResult{}, fmt.Errorf("failed to connect to clamav at %s: %w", p.addr, err)
 	}
 	defer conn.Close()
 	// DialContext's ctx only covers the dial.

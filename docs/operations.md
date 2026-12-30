@@ -3227,6 +3227,12 @@ them all on one, so scaling up on a multi-node cluster actually buys
 you separate nodes' worth of CPU, not just separate pods competing for
 the same node.
 
+Each scan sends every file to the replica with the fewest of that scan's
+files in progress, through the headless Service `scm-clamav-headless`,
+and looks the replicas up again every 10 seconds so new ones are used
+mid-scan. The plain `scm-clamav` Service picks a replica at random, which
+let files pile up on one busy replica while the others were half idle.
+
 **This needs a `metrics-server`** (the `metrics.k8s.io` API) in the
 target cluster to actually act on — without one the HPA object still
 creates fine, it just can't read CPU metrics and never scales. If the

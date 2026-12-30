@@ -72,7 +72,7 @@ data:
   # rule, bucket or severity; see values.yaml's own comment for why a
   # silently-ignored typo is the failure mode worth refusing over.
   POLICY_JSON: {{ .Values.monitorApi.policy | toJson | quote }}
-  CLAMAV_ADDR: {{ printf "%s.%s.svc.cluster.local:%s" .Values.monitorApi.clamav.service .Release.Namespace .Values.monitorApi.clamav.port | quote }}
+  CLAMAV_ADDR: {{ printf "%s-headless.%s.svc.cluster.local:%s" .Values.monitorApi.clamav.service .Release.Namespace .Values.monitorApi.clamav.port | quote }}
   REGISTRY_ADDR: {{ printf "%s.%s.svc.cluster.local:%s" .Values.monitorApi.registry.service .Release.Namespace .Values.monitorApi.registry.port | quote }}
   # Copy every registered artifact into scm-registry (above) and scan the
   # copy, so scanning stops depending on docker.io/ghcr.io being

@@ -11,3 +11,21 @@ spec:
       port: 3310
       targetPort: 3310
   type: ClusterIP
+---
+# Resolves to every ready replica instead of one virtual address, so a
+# scan can send each file to the least busy one (monitor-api's
+# internal/scanner/clamd_pool.go). CLAMAV_ADDR points here. A second
+# Service because clusterIP cannot be changed on the existing one.
+apiVersion: v1
+kind: Service
+metadata:
+  name: scm-clamav-headless
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector:
+    app: scm-clamav
+  clusterIP: None
+  ports:
+    - name: clamd
+      port: 3310
+      targetPort: 3310
