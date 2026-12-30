@@ -8,7 +8,7 @@ import (
 	"github.com/kirk-pedersen/supply-chain-monitor/monitor-api/internal/artifact"
 )
 
-// WorkerResult is the JSON shape printed to stdout by `monitor-api
+// WorkerResult is the JSON shape printed to stderr by `monitor-api
 // scan-worker` (see main.go's runScanWorker) and read back by
 // IsolatedUnpackerScanner (isolated_unpacker.go) from the completed
 // Kubernetes Job's pod logs. Defined here, not in package main, since

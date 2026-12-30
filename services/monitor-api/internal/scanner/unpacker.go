@@ -130,8 +130,7 @@ func (u *UnpackerScanner) Scan(ctx context.Context, ref string) ([]artifact.Find
 	// bytes to this process's real stderr as they're written, instead of
 	// only ever surfacing them after the fact if the scan happens to
 	// fail. See TrivyScanner.Scan's identical teeing in trivy.go for why
-	// os.Stderr specifically (os.Stdout stays reserved for the final
-	// ResultMarker line).
+	// os.Stderr specifically (one stream keeps the pod log in order).
 	var output bytes.Buffer
 	if VerboseScanLogs {
 		cmd.Stdout = io.MultiWriter(&output, os.Stderr)
@@ -185,7 +184,8 @@ func (u *UnpackerScanner) Scan(ctx context.Context, ref string) ([]artifact.Find
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || !d.Type().IsRegular() {
+		makeReadable(path, d)
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		found++
@@ -279,6 +279,25 @@ func (u *UnpackerScanner) Scan(ctx context.Context, ref string) ([]artifact.Find
 	}
 
 	return findings, nil
+}
+
+// makeReadable gives the worker access to an entry the image locked, such
+// as a 0000 etc/shadow. unpacker restores the image's modes, and the worker
+// is not root. This is its own scratch copy, deleted after the scan. An
+// error is not handled here: opening the entry reports it.
+func makeReadable(path string, d fs.DirEntry) {
+	var need fs.FileMode
+	switch {
+	case d.IsDir():
+		need = 0o700 // write too, so the deferred RemoveAll can empty it
+	case d.Type().IsRegular():
+		need = 0o400
+	default:
+		return // Chmod follows symlinks, which could lead out of the image
+	}
+	if info, err := d.Info(); err == nil && info.Mode().Perm()&need != need {
+		os.Chmod(path, info.Mode().Perm()|need) //nolint:errcheck // see above
+	}
 }
 
 // Kind implements ScanKind: this scanner is capped independently of

@@ -241,8 +241,8 @@ func (g *GrypeScanner) ScanRaw(ctx context.Context, ref string) ([]byte, error) 
 	var stdout, stderr bytes.Buffer
 	if VerboseScanLogs {
 		// See TrivyScanner.ScanRaw's identical teeing (trivy.go) for the
-		// full reasoning: os.Stderr only, os.Stdout stays reserved for
-		// the worker's own final ResultMarker line.
+		// full reasoning: os.Stderr only, one stream keeps the
+		// pod log in order.
 		cmd.Stdout = io.MultiWriter(&stdout, os.Stderr)
 		cmd.Stderr = io.MultiWriter(&stderr, os.Stderr)
 	} else {

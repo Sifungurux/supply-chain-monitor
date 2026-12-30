@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"reflect"
 	"strconv"
 	"strings"
@@ -1467,5 +1468,34 @@ func TestRegistryCredentialsNeverReachArgv(t *testing.T) {
 		if !bytes.Contains(src, []byte(sig)) {
 			t.Errorf("expected %q -- the helpers must take a config path and no credentials", sig)
 		}
+	}
+}
+
+// The container runtime reads stdout and stderr separately and stores
+// long lines in 16 KiB pieces, so a log line on the other stream can land
+// in the middle of a result. One stream keeps them in order.
+func TestRunScanWorker_ResultGoesToTheLogStream(t *testing.T) {
+	if os.Getenv("SCM_TEST_RUN_WORKER") == "1" {
+		setupLogging()
+		runScanWorker()
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRunScanWorker_ResultGoesToTheLogStream$")
+	// The scan itself fails, which is still reported as a result.
+	cmd.Env = append(os.Environ(), "SCM_TEST_RUN_WORKER=1", "SCM_SCAN_REF=127.0.0.1:1/x:y", "SCM_SCAN_TOOL=", "UNPACKER_BIN=false")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("scan-worker: %v\n%s", err, stderr.String())
+	}
+	if strings.Contains(stdout.String(), scanner.ResultMarker) {
+		t.Error("the result is on stdout, apart from the log lines")
+	}
+	result, err := scanner.ExtractWorkerResult(stderr.String())
+	if err != nil {
+		t.Fatalf("no result on stderr: %v", err)
+	}
+	if result.Error == "" {
+		t.Error("the failed scan reported no error")
 	}
 }

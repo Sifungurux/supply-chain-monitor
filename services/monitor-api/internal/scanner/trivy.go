@@ -366,11 +366,8 @@ func (t *TrivyScanner) ScanRaw(ctx context.Context, ref string) ([]byte, error) 
 		// too, so `kubectl logs` on the scan-worker Job pod shows
 		// trivy's own progress as it happens -- see VerboseScanLogs's
 		// comment. Deliberately os.Stderr for both streams, never
-		// os.Stdout: os.Stdout is reserved for the one
-		// ResultMarker-prefixed line runScanWorker prints right before
-		// it exits (see workerresult.go), so this process's own stdout
-		// stays clean of anything else regardless of how noisy trivy
-		// itself gets.
+		// os.Stdout: the ResultMarker line runScanWorker prints last goes
+		// there too, and only one stream keeps the pod log in order.
 		cmd.Stdout = io.MultiWriter(&stdout, os.Stderr)
 		cmd.Stderr = io.MultiWriter(&stderr, os.Stderr)
 	} else {
