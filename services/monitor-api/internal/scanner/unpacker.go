@@ -173,6 +173,7 @@ func (u *UnpackerScanner) Scan(ctx context.Context, ref string) ([]artifact.Find
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, clamdConcurrency)
+	clamd := newClamdPool(u.clamAddr)
 	fail := func(err error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -206,7 +207,7 @@ func (u *UnpackerScanner) Scan(ctx context.Context, ref string) ([]artifact.Find
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			result, scanErr := scanFileWithClamd(ctx, u.clamAddr, path)
+			result, scanErr := clamd.scanFile(ctx, path)
 			if scanErr != nil {
 				fail(scanErr)
 				return

@@ -293,8 +293,8 @@ clamav:
   # Each replica independently freshclams its own virus DB (no shared
   # storage between pods -- see deployment.yaml's comment), so this is
   # safe to raise under concurrent scan load without any other change:
-  # scm-clamav's Service already load-balances clamd connections across
-  # however many pods are running. Only takes effect when
+  # each scan spreads its files over however many pods are running, least
+  # busy first. Only takes effect when
   # autoscaling.enabled is false (see below) -- the HPA owns replica
   # count otherwise. Matches autoscaling.minReplicas on purpose, so
   # turning autoscaling off holds the pod count where it was instead of
@@ -808,7 +808,8 @@ monitorApi:
   # Service name + port only -- templates/monitor-api/configmap.yaml
   # builds the full in-cluster FQDN using .Release.Namespace, so these
   # stay correct regardless of which namespace this chart is installed
-  # into.
+  # into. clamav.service is also the pod label the scan-worker network
+  # policy allows; scans connect to its "-headless" twin.
   clamav:
     service: scm-clamav
     port: "3310"

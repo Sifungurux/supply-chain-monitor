@@ -28,6 +28,12 @@ func startFakeClamd(t *testing.T, replyFor func(received []byte) string) string 
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	serveFakeClamd(t, ln, replyFor)
+	return ln.Addr().String()
+}
+
+func serveFakeClamd(t *testing.T, ln net.Listener, replyFor func(received []byte) string) {
+	t.Helper()
 	t.Cleanup(func() { _ = ln.Close() })
 
 	go func() {
@@ -66,8 +72,6 @@ func startFakeClamd(t *testing.T, replyFor func(received []byte) string) string 
 			}(conn)
 		}
 	}()
-
-	return ln.Addr().String()
 }
 
 // The temp dir doubles as the permitted artifact root for the calling
