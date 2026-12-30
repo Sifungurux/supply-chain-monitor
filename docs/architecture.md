@@ -528,10 +528,10 @@ filesystem, every capability dropped, non-root, and no ServiceAccount
 token; `monitor-api` itself talks to the Kubernetes API (create/get/
 delete Job, get pod logs) via a small hand-rolled REST client
 (`internal/k8sjob`) rather than pulling in `client-go`. The scan-worker
-prints its result as one JSON line on stdout, marked with
-`scanner.ResultMarker` so it can be found even when verbose scan
-logging (`SCAN_WORKER_VERBOSE_LOGS`) tees extra output onto the same
-combined stdout+stderr stream. `DISABLE_SCAN_ISOLATION` (default
+prints its result as one JSON line on stderr, the same stream as its log
+lines, because the container runtime does not keep two streams in order.
+`scanner.ResultMarker` marks the line, so it can be found even when
+verbose scan logging (`SCAN_WORKER_VERBOSE_LOGS`) adds extra output. `DISABLE_SCAN_ISOLATION` (default
 `false`) falls back to running these scanners in-process, for running
 the plain binary outside a cluster.
 

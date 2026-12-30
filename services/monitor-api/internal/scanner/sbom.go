@@ -62,7 +62,7 @@ func (s *SBOMScanner) Scan(ctx context.Context, ref string) ([]artifact.Finding,
 	// (IsolatedTrivyScanner's scan-worker Job), --cache-backend memory
 	// already means there's nothing on disk to clean, and the cleanup
 	// attempt itself fails against the Job's read-only root filesystem,
-	// corrupting the WorkerResult JSON runScanWorker prints to stdout
+	// corrupting the WorkerResult JSON runScanWorker prints to stderr
 	// with a stray log line on the same combined log stream.
 	if s.db.CacheDir == "" {
 		defer cleanScanCache()
@@ -73,8 +73,7 @@ func (s *SBOMScanner) Scan(ctx context.Context, ref string) ([]artifact.Finding,
 	var stdout, stderr bytes.Buffer
 	if VerboseScanLogs {
 		// See TrivyScanner.Scan's identical teeing -- same reasoning
-		// (os.Stderr only, os.Stdout stays reserved for the final
-		// ResultMarker line).
+		// (os.Stderr only: one stream keeps the pod log in order).
 		cmd.Stdout = io.MultiWriter(&stdout, os.Stderr)
 		cmd.Stderr = io.MultiWriter(&stderr, os.Stderr)
 	} else {

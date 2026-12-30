@@ -459,3 +459,32 @@ echo "$@" > ` + argvFile
 		})
 	}
 }
+
+// Images ship files nobody may read (etc/shadow is 0000 in mysql and
+// amazonlinux), and unpacker restores those modes. The worker is not
+// root, so without help those files go unchecked and the image can never
+// scan complete. A locked directory is worse: it ends the walk.
+func TestUnpackerScanner_Scan_ReadsFilesTheImageLocked(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file modes")
+	}
+	addr := startFakeClamd(t, func(received []byte) string {
+		if string(received) == "malware content" {
+			return "stream: Eicar-Test-Signature FOUND"
+		}
+		return "stream: OK"
+	})
+	script := `
+mkdir -p "$2/image/etc" "$2/image/locked"
+printf 'malware content' > "$2/image/etc/shadow"
+printf 'malware content' > "$2/image/locked/f"
+chmod 0000 "$2/image/etc/shadow" "$2/image/locked"
+`
+	findings, err := newTestUnpackerScanner(t, addr, script, 0).Scan(context.Background(), "ref-does-not-matter:latest")
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(findings) != 2 {
+		t.Fatalf("findings = %+v, want one in etc/shadow and one in locked/f", findings)
+	}
+}

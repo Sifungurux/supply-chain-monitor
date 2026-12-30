@@ -1220,9 +1220,9 @@ kubectl logs deploy/monitor-api | jq 'select(.artifact_id == "b4e826f58da2884c")
 kubectl logs deploy/monitor-api | jq 'select(.level == "ERROR")'
 ```
 
-stderr specifically, because `monitor-api scan-worker` prints its
-result JSON to stdout and the parent reads it back out of the Job pod's
-logs.
+`monitor-api scan-worker` prints its result JSON to stderr too, and the
+parent reads it back out of the Job pod's logs. Keep everything on that
+one stream: with two, a log line can land in the middle of a long result.
 
 `GET /metrics` serves Prometheus text-format metrics — responses by
 status class, scans started/succeeded/failed, uptime, goroutines, heap.

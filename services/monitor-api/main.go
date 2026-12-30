@@ -798,7 +798,7 @@ func fetchStoredSBOM(ctx context.Context) (string, func(), error) {
 }
 
 // runScanWorker scans exactly one artifact (SCM_SCAN_REF) and prints
-// the result as JSON (scanner.WorkerResult) to stdout, then exits.
+// the result as JSON (scanner.WorkerResult) to stderr, then exits.
 // Intended to run inside a short-lived, minimally-privileged
 // Kubernetes Job pod (see
 // charts/supply-chain-monitor/templates/monitor-api/rbac.yaml,
@@ -1028,12 +1028,17 @@ func runScanWorker() {
 	// stdout+stderr stream, so without this anchor any extra output
 	// could land ahead of or after the real result and break a naive
 	// whole-body JSON parse.
+	//
+	// On stderr, where every log line above went, and not on stdout: the
+	// container runtime reads the two streams separately and stores long
+	// lines in 16 KiB pieces, so a log line on the other stream can land
+	// in the middle of this one.
 	resultJSON, err := json.Marshal(result)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "scan-worker: failed to marshal result: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("%s%s\n", scanner.ResultMarker, resultJSON)
+	fmt.Fprintf(os.Stderr, "%s%s\n", scanner.ResultMarker, resultJSON)
 }
 
 // captureImageDocuments best-effort generates and uploads a CycloneDX
