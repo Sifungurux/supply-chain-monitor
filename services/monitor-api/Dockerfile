@@ -106,6 +106,44 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)} \
     go build -o /out/umoci ./cmd/umoci
 
+# --- grype build stage ---
+# github.com/anchore/grype: alternative CVE scanner to trivy, selectable
+# via monitorApi.cveScanner (internal/scanner/grype.go).
+#
+# TEMPORARY: built from source only to carry one patch. Released grype
+# hashes the whole ~4 GB vulnerability DB twice per scan even with
+# GRYPE_DB_VALIDATE_BY_HASH_ON_START=false, then ignores the result
+# (anchore/grype#3946). With ten scans reading the shared cache volume
+# at once, that filled its node's network link. The patch is the
+# non-test half of anchore/grype#3947.
+#
+# Once a grype release contains that fix: delete this stage and
+# patches/, and go back to the checksummed release tarball in the tools
+# stage below, like trivy and oras.
+#
+# Pinned to a commit and checked, as umoci is above. Bump VERSION and
+# COMMIT together; `git apply` fails the build if the patch no longer
+# fits. Tags and ldflags follow grype's own .goreleaser.yaml.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS grype-build
+ARG GRYPE_VERSION=0.124.0
+ARG GRYPE_COMMIT=f28c64817b91de352e6ecc6e90303b644c627b70
+RUN apk add --no-cache git
+WORKDIR /src/grype
+COPY patches/grype-3947-skip-db-hash.patch /tmp/grype.patch
+RUN set -eux; \
+    git init -q; \
+    git remote add origin https://github.com/anchore/grype.git; \
+    git fetch -q --depth 1 origin "${GRYPE_COMMIT}"; \
+    git checkout -q FETCH_HEAD; \
+    test "$(git rev-parse HEAD)" = "${GRYPE_COMMIT}"; \
+    git apply /tmp/grype.patch
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)} \
+    go build -tags containers_image_openpgp,exclude_graphdriver_btrfs \
+      -ldflags "-s -w -X main.version=${GRYPE_VERSION} -X main.gitCommit=${GRYPE_COMMIT} -X main.gitDescription=v${GRYPE_VERSION}+grype-3947" \
+      -o /out/grype ./cmd/grype
+
 # --- tool download + verification stage ---
 # Downloading happens in its own stage so that curl and GNU tar exist
 # only here and never in the shipped image: the runtime stage below
@@ -181,12 +219,6 @@ ARG UNPACKER_VERSION=0.10.0
 ARG UNPACKER_SHA256_AMD64=4aa7b3a4b4ac0412434101ac9feac2992fda227c2133e6bbfe0389246e4450ed
 ARG UNPACKER_SHA256_ARM64=f21379afad0832565cf5a3f7804b5c9cfa1497d400c33d99fb495e6436b0480d
 
-# github.com/anchore/grype: alternative CVE scanner to trivy, selectable
-# via monitorApi.cveScanner (internal/scanner/grype.go).
-ARG GRYPE_VERSION=0.124.0
-ARG GRYPE_SHA256_AMD64=eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe
-ARG GRYPE_SHA256_ARM64=aa47fcf12b17facbb55c7d620ce2eb819e2bc4a2fd3f1b5a67c416532cb5f145
-
 # github.com/sigstore/cosign: signature and SLSA-provenance attestation
 # verification (internal/scanner/sigstore.go), enabled per deployment
 # via monitorApi.cosign.enabled.
@@ -239,15 +271,15 @@ RUN set -eux; \
     case "$ARCH" in \
       amd64) TRIVY_ASSET="Linux-64bit"; \
              TRIVY_SHA="${TRIVY_SHA256_AMD64}"; ORAS_SHA="${ORAS_SHA256_AMD64}"; \
-             UNPACKER_SHA="${UNPACKER_SHA256_AMD64}"; GRYPE_SHA="${GRYPE_SHA256_AMD64}"; \
+             UNPACKER_SHA="${UNPACKER_SHA256_AMD64}"; \
              COSIGN_SHA="${COSIGN_SHA256_AMD64}" ;; \
       arm64) TRIVY_ASSET="Linux-ARM64"; \
              TRIVY_SHA="${TRIVY_SHA256_ARM64}"; ORAS_SHA="${ORAS_SHA256_ARM64}"; \
-             UNPACKER_SHA="${UNPACKER_SHA256_ARM64}"; GRYPE_SHA="${GRYPE_SHA256_ARM64}"; \
+             UNPACKER_SHA="${UNPACKER_SHA256_ARM64}"; \
              COSIGN_SHA="${COSIGN_SHA256_ARM64}" ;; \
       *) echo "unsupported architecture: ${ARCH} -- add its release checksums above before building for it" >&2; exit 1 ;; \
     esac; \
-    for sum in "$TRIVY_SHA" "$ORAS_SHA" "$UNPACKER_SHA" "$GRYPE_SHA" "$COSIGN_SHA"; do \
+    for sum in "$TRIVY_SHA" "$ORAS_SHA" "$UNPACKER_SHA" "$COSIGN_SHA"; do \
       [ -n "$sum" ] || { echo "empty expected checksum for ${ARCH}" >&2; exit 1; }; \
     done; \
     mkdir -p /out; \
@@ -260,13 +292,10 @@ RUN set -eux; \
     curl ${CURL_OPTS} -o /tmp/unpacker.tar.gz "https://github.com/Sifungurux/unpacker/releases/download/v${UNPACKER_VERSION}/unpacker_${UNPACKER_VERSION}_linux_${ARCH}.tar.gz"; \
     echo "${UNPACKER_SHA}  /tmp/unpacker.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/unpacker.tar.gz -C /out unpacker; \
-    curl ${CURL_OPTS} -o /tmp/grype.tar.gz "https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/grype_${GRYPE_VERSION}_linux_${ARCH}.tar.gz"; \
-    echo "${GRYPE_SHA}  /tmp/grype.tar.gz" | sha256sum -c -; \
-    tar -xzf /tmp/grype.tar.gz -C /out grype; \
     curl ${CURL_OPTS} -o /out/cosign "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-${ARCH}"; \
     echo "${COSIGN_SHA}  /out/cosign" | sha256sum -c -; \
     rm -f /tmp/*.tar.gz; \
-    chmod 0755 /out/trivy /out/oras /out/unpacker /out/grype /out/cosign
+    chmod 0755 /out/trivy /out/oras /out/unpacker /out/cosign
 
 # --- runtime stage ---
 # Alpine, not distroless, and that is a checked decision rather than an
@@ -310,7 +339,7 @@ RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
 COPY --from=tools       /out/trivy       /usr/local/bin/trivy
 COPY --from=tools       /out/oras        /usr/local/bin/oras
 COPY --from=tools       /out/unpacker    /usr/local/bin/unpacker
-COPY --from=tools       /out/grype       /usr/local/bin/grype
+COPY --from=grype-build /out/grype       /usr/local/bin/grype
 COPY --from=tools       /out/cosign      /usr/local/bin/cosign
 COPY --from=build       /out/monitor-api /usr/local/bin/monitor-api
 COPY --from=umoci-build /out/umoci       /usr/local/bin/umoci

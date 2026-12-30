@@ -136,16 +136,18 @@ func TestGrypeDBConfig_Env(t *testing.T) {
 			want: nil,
 		},
 		{
-			name: "isolated worker shape: cache dir, skip update and age validation",
+			name: "isolated worker shape: cache dir, skip update, age and hash validation",
 			db: GrypeDBConfig{
-				CacheDir:          "/grype-cache",
-				SkipDBUpdate:      true,
-				SkipAgeValidation: true,
+				CacheDir:           "/grype-cache",
+				SkipDBUpdate:       true,
+				SkipAgeValidation:  true,
+				SkipHashValidation: true,
 			},
 			want: []string{
 				"GRYPE_DB_CACHE_DIR=/grype-cache",
 				"GRYPE_DB_AUTO_UPDATE=false",
 				"GRYPE_DB_VALIDATE_AGE=false",
+				"GRYPE_DB_VALIDATE_BY_HASH_ON_START=false",
 			},
 		},
 	}
